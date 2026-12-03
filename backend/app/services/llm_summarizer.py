@@ -18,7 +18,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import httpx
 
@@ -29,6 +29,7 @@ logger = logging.getLogger("pagemaster.llm")
 SUMMARY_MAX_CHARS: Final[int] = 80
 LLM_TIMEOUT_SECONDS: Final[float] = 4.0
 _INPUT_MAX_CHARS: Final[int] = 600
+_SOURCES_MAX: Final[int] = 256
 GEMINI_MODEL: Final[str] = "gemini-2.0-flash"
 OPENAI_MODEL: Final[str] = "gpt-4o-mini"
 GEMINI_URL: Final[str] = (
@@ -84,6 +85,7 @@ class LlmSummarizer:
     ) -> None:
         self._gemini_key = gemini_api_key
         self._openai_key = openai_api_key
+        self._sources: dict[str, Literal["AI", "RULE"]] = {}
         self._owns_client = client is None
         self._client = client if client is not None else httpx.AsyncClient(timeout=timeout)
         self._timeout = timeout
@@ -104,17 +106,29 @@ class LlmSummarizer:
         if self._owns_client:
             await self._client.aclose()
 
+    def source_for(self, service_name: str) -> Literal["AI", "RULE"]:
+        """How the latest summary for ``service_name`` was made (``RULE`` when unknown)."""
+        return self._sources.get(service_name, "RULE")
+    def _note(self, service_name: str, source: Literal["AI", "RULE"]) -> None:
+        self._sources.pop(service_name, None)
+        self._sources[service_name] = source
+        while len(self._sources) > _SOURCES_MAX:
+            self._sources.pop(next(iter(self._sources)))
     async def summarize(self, service_name: str, root_cause: str) -> str:
         fallback = sanitize_pager_text(root_cause)
         if not self.enabled:
+            self._note(service_name, "RULE")
             return fallback
         prompt = build_prompt(service_name, root_cause)
         try:
             raw = await (self._gemini(prompt) if self._gemini_key else self._openai(prompt))
         except Exception as exc:  # never leak the key/body; degrade to the fallback
             logger.warning("llm summarizer failed: %s", type(exc).__name__)
+            self._note(service_name, "RULE")
             return fallback
-        return _clean_output(raw) or fallback
+        cleaned = _clean_output(raw)
+        self._note(service_name, "AI" if cleaned else "RULE")
+        return cleaned or fallback
 
     async def _gemini(self, prompt: str) -> str:
         resp = await self._client.post(

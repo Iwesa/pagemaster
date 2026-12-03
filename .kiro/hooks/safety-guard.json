@@ -1,0 +1,15 @@
+﻿{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Safety Guard: Guardrail Edits Need Tests and No Secrets",
+      "description": "Before a task runs, blocks if guardrails.py or tripwire.py changed without a matching change under backend/tests/, or if added lines in non-test files look like secrets.",
+      "trigger": "PreTaskExec",
+      "action": {
+        "type": "command",
+        "command": "python scripts/safety_guard.py",
+        "timeout": 30
+      }
+    }
+  ]
+}

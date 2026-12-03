@@ -23,7 +23,7 @@
     - _Requirements: 1.1, 1.2, 1.3, 4.2, 4.3, 4.5_
 
 - [x] 5. Build Retro LCD Pager Simulator UI and Property-Based Test Suite
-  - [x] 5.1 Create `frontend/index.html` styled as a 1990s Motorola Advisor two-way pager with live incident polling, simulated alert triggers, and one-click SMS reply buttons (`<TOKEN>-1` / `<TOKEN>-2`) for demo resilience.
+  - [x] 5.1 Create `frontend/index.html` styled as a 1990s-style two-way pager branded PAGEMASTER // ADVISOR-1 with live incident polling, simulated alert triggers, and one-click SMS reply buttons (`<TOKEN>-1` / `<TOKEN>-2`) for demo resilience.
     - _Requirements: 1.1, 4.1, 4.4_
   - [x] 5.2 Implement `backend/tests/test_properties.py` covering Properties 1ΓÇô5 using `hypothesis` (`@settings(max_examples=200)`) and integration tests in `backend/tests/test_workflow.py` verifying end-to-end deduplication, HITL interrupt/resume, and Tripwire blocking.
     - _Requirements: 1.2, 3.2, 4.3, 4.5, 5.2, 5.3_
@@ -195,3 +195,18 @@ Notes for tasks 28 to 30: behaviour-preserving refactor only. No test assertions
 - [x] 30. Separate configuration and dependency wiring from `main.py` and add Hypothesis profiles
   - [x] 30.1 Extract `Settings` and environment parsing into `backend/app/config.py`, and `ServiceContainer`, `build_in_memory_services` and `build_real_services` into `backend/app/container.py`; `main.py` keeps only app creation and lifespan (re-export what tests import).
   - [x] 30.2 Add `backend/tests/conftest.py` registering Hypothesis profiles `dev` (`max_examples=25`) and `ci` (`max_examples=200`), and pass `--hypothesis-profile=dev` in `.kiro/hooks/pbt-on-save.json`.
+
+# Pager simulator UI and demo evidence
+
+Notes for tasks 31 to 33: dry-run only (Requirement 13). Keep `backend/app/agents/` free of FastAPI, httpx, asyncpg and Redis imports (new agent-side hooks are typed `Protocol` ports). Do not change existing HTTP routes, status codes, DB schema or audit hash formulas; additions only. Existing tests must keep passing without assertion changes. `mypy --strict backend/app` clean, `pytest backend/tests -v` green.
+
+- [ ] 31. Backend support for demo scenarios, session reset, evidence and tamper
+  - [ ] 31.1 Add `demo_mode` and `alert_secret_required` to `GET /readyz` (`ReadinessReport`), and `GET /api/demo/config`, `POST /api/demo/scenarios/{scenario_id}` (`AUTH-DB`, `INJECT`, `ROGUE`), `POST /api/demo/reset` with per-session tracking via `X-Demo-Session` and a `GET /api/demo/session` listing that session's incident ids, all in `backend/app/api/demo.py` (and a small `backend/app/services/demo_session.py`).
+  - [ ] 31.2 Add an `EvidenceSink` port (`backend/app/agents/ports.py`) and a provenance-aware summarizer protocol so the graph records redacted source logs, the final page and `AI`/`RULE` provenance per incident; implement an in-memory demo evidence store (services layer) and `GET /api/demo/incidents/{incident_id}/evidence` returning gates, Tripwire reason, logs, page text, septet count and provenance.
+  - [ ] 31.3 Add `POST /api/demo/incidents/{incident_id}/tamper` (in-memory audit store only; `409` for stores that forbid updates) and the `ROGUE` runbook overlay; add tests, Hypothesis property for session isolation, and update `design.md` and the README API table.
+- [ ] 32. Rebuild `frontend/index.html` as the pager hero plus collapsible evidence panel
+  - [ ] 32.1 Pager (left): `PAGEMASTER // ADVISOR-1` bezel, LCD wrapping fixes, two-column incident grid with status pills, `aria-live`, `:focus-visible`, 3-second confirmation hold, "What you are looking at" caption, `/readyz`-driven secret field, scenario buttons incl. warning-styled `ROGUE`, `Reset demo`, quick replies and a manual reply box.
+  - [ ] 32.2 Evidence panel (right, stacked below 960px, no horizontal scroll at 390px and 1280px): four-gate checklist, ordered audit trail with hashes and `Chain verified` / `Chain BROKEN` badge, `Tamper` button in demo mode, raw logs vs 160 GSM-7 page with counter and `AI`/`RULE` pill.
+  - [ ] 32.3 Static tests (`backend/tests/test_frontend_page.py`): no legacy vendor brand string, every `fetch()` path and field name exists in the backend schemas, no `innerHTML`, no `word-break: break-all`, no external URLs.
+- [ ] 33. Brand and licence cleanup
+  - [ ] 33.1 Remove every legacy vendor brand string (case-insensitive) from `frontend/index.html`, `README.md` and anywhere else a case-insensitive repository grep finds it outside git history, and set the `LICENSE` copyright line to `2026 Pagemaster Contributors`.

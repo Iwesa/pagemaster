@@ -120,7 +120,7 @@
         "timestamp": 1794643694438
       }
     ],
-    "5.1 Create `frontend/index.html` styled as a 1990s Motorola Advisor two-way pager with live incident polling, simulated alert triggers, and one-click SMS reply buttons (`<TOKEN>-1` / `<TOKEN>-2`) for demo resilience.": [
+    "5.1 Create `frontend/index.html` styled as a 1990s-style two-way pager branded PAGEMASTER // ADVISOR-1 with live incident polling, simulated alert triggers, and one-click SMS reply buttons (`<TOKEN>-1` / `<TOKEN>-2`) for demo resilience.": [
       {
         "executionId": "f065c0bf-1487-4c3e-b40a-2b5f4f44238b",
         "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
@@ -1141,6 +1141,60 @@
         "executionId": "1edd055f-707b-420b-8bfb-ae55b9eddb2a",
         "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
         "timestamp": 1795544018316
+      }
+    ],
+    "31.1 Add `demo_mode` and `alert_secret_required` to `GET /readyz` (`ReadinessReport`), and `GET /api/demo/config`, `POST /api/demo/scenarios/{scenario_id}` (`AUTH-DB`, `INJECT`, `ROGUE`), `POST /api/demo/reset` with per-session tracking via `X-Demo-Session` and a `GET /api/demo/session` listing that session's incident ids, all in `backend/app/api/demo.py` (and a small `backend/app/services/demo_session.py`).": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694408731
+      },
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694453574
+      }
+    ],
+    "31.2 Add an `EvidenceSink` port (`backend/app/agents/ports.py`) and a provenance-aware summarizer protocol so the graph records redacted source logs, the final page and `AI`/`RULE` provenance per incident; implement an in-memory demo evidence store (services layer) and `GET /api/demo/incidents/{incident_id}/evidence` returning gates, Tripwire reason, logs, page text, septet count and provenance.": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694412700
+      }
+    ],
+    "31.3 Add `POST /api/demo/incidents/{incident_id}/tamper` (in-memory audit store only; `409` for stores that forbid updates) and the `ROGUE` runbook overlay; add tests, Hypothesis property for session isolation, and update `design.md` and the README API table.": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694414772
+      }
+    ],
+    "32.1 Pager (left): `PAGEMASTER // ADVISOR-1` bezel, LCD wrapping fixes, two-column incident grid with status pills, `aria-live`, `:focus-visible`, 3-second confirmation hold, \"What you are looking at\" caption, `/readyz`-driven secret field, scenario buttons incl. warning-styled `ROGUE`, `Reset demo`, quick replies and a manual reply box.": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694428833
+      }
+    ],
+    "32.2 Evidence panel (right, stacked below 960px, no horizontal scroll at 390px and 1280px): four-gate checklist, ordered audit trail with hashes and `Chain verified` / `Chain BROKEN` badge, `Tamper` button in demo mode, raw logs vs 160 GSM-7 page with counter and `AI`/`RULE` pill.": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694430136
+      }
+    ],
+    "32.3 Static tests (`backend/tests/test_frontend_page.py`): no legacy vendor brand string, every `fetch()` path and field name exists in the backend schemas, no `innerHTML`, no `word-break: break-all`, no external URLs.": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694431814
+      }
+    ],
+    "33.1 Remove every legacy vendor brand string (case-insensitive) from `frontend/index.html`, `README.md` and anywhere else a case-insensitive repository grep finds it outside git history, and set the `LICENSE` copyright line to `2026 Pagemaster Contributors`.": [
+      {
+        "executionId": "1ba878e1-6ec4-44a5-9ec8-182c5b197cda",
+        "chatSessionId": "sess_4ba3de93-fbee-4d78-ba57-cb70871ba516",
+        "timestamp": 1795694432931
       }
     ]
   }

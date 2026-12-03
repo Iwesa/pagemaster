@@ -1,0 +1,15 @@
+﻿{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Remind to Reset Postgres Volume After SQL Change",
+      "description": "database/*.sql only runs on first volume creation, so edits need a fresh volume.",
+      "trigger": "PostFileSave",
+      "matcher": "database[/\\\\][^/\\\\]+\\.sql$",
+      "action": {
+        "type": "agent",
+        "prompt": "A database/*.sql file was just saved. Postgres applies these files only when the pgdata volume is first created, so remind the user to run `docker compose down -v` (this deletes local database data) and then `docker compose up --build` for the change to take effect. Do not run it yourself."
+      }
+    }
+  ]
+}

@@ -1489,3 +1489,82 @@ def test_property_22_sanitiser(
         if _parse22(page[i:j]) is not None and page[i] != " "
     }
     assert found == real
+
+
+# ---------------------------------------------------------------------------
+# Evidence UI properties (.kiro/specs/evidence-ui/design.md)
+# ---------------------------------------------------------------------------
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    events=st.lists(st.text(alphabet="ABCDEFGH_", min_size=1, max_size=12), min_size=1, max_size=12),
+    data=st.data(),
+)
+def test_evidence_ui_property_1_tamper_detection(events: list[str], data: st.DataObject) -> None:
+    """Property 1: tampering any row breaks the chain exactly at that row and mutates nothing."""
+    from uuid import uuid4
+
+    from backend.app.api.demo import apply_tamper
+
+    log = AuditLogger(uuid4())
+    for n, event in enumerate(events):
+        log.append(event, {"n": n})
+    records = log.records
+    assert verify_chain(records).valid
+    index = data.draw(st.integers(min_value=0, max_value=len(records) - 1))
+    result = verify_chain(apply_tamper(records, index))
+    assert not result.valid and result.broken_at == index
+    assert verify_chain(records).valid  # the input chain is untouched
+
+
+_GATE_EVENTS = ("TRIPWIRE_PASSED", "REMEDIATION_EXECUTED", "INCIDENT_RESOLVED", "PAGER_SENT", "OTHER")
+_GATE_STATES = ("TRIAGING", "AWAITING_APPROVAL", "EXECUTING", "RESOLVED", "FAILED", "BLOCKED_BY_TRIPWIRE")
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    state=st.sampled_from(_GATE_STATES),
+    events=st.sets(st.sampled_from(_GATE_EVENTS)),
+    extra=st.sets(st.sampled_from(_GATE_EVENTS)),
+    confirmed=st.booleans(),
+)
+def test_evidence_ui_property_2_gate_derivation(
+    state: str, events: set[str], extra: set[str], confirmed: bool
+) -> None:
+    """Property 2: RESOLVED implies all gates; each other gate needs its source; more events never unset one."""
+    from backend.app.api.demo import derive_gates
+
+    gates = derive_gates(state, events, confirmed).model_dump()
+    if state == "RESOLVED":
+        assert all(gates.values())
+    else:
+        assert gates["tripwire_passed"] == ("TRIPWIRE_PASSED" in events)
+        assert gates["step_executed"] == ("REMEDIATION_EXECUTED" in events)
+        assert gates["audit_committed"] == ("INCIDENT_RESOLVED" in events)
+        assert gates["confirmation_sent"] == confirmed
+    more = derive_gates(state, events | extra, confirmed).model_dump()
+    assert all(more[k] or not v for k, v in gates.items())
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    prefix=st.text(alphabet="abc XYZ:-_", max_size=20),
+    suffix=st.text(alphabet="abc XYZ:-_", max_size=20),
+    secret=st.sampled_from(
+        [
+            "ops@example.com",
+            "10.20.30.40",
+            "2001:db8::7",
+            "Bearer abcdefghijklmnop1234567890",
+        ]
+    ),
+)
+def test_evidence_ui_property_3_log_redaction(prefix: str, suffix: str, secret: str) -> None:
+    """Property 3: redacted log lines hold no email, IP address or bearer token, and redaction is idempotent."""
+    from backend.app.api.demo import redact_log_line
+
+    out = redact_log_line(f"{prefix} {secret} {suffix}")
+    for needle in ("@example.com", "10.20.30.40", "2001:db8::7", "abcdefghijklmnop1234567890"):
+        assert needle not in out
+    assert redact_log_line(out) == out

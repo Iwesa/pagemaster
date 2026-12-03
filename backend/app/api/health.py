@@ -63,4 +63,6 @@ async def readyz(request: Request, response: Response) -> ReadinessReport:
         services.outages.recovered()
     if report.status != "ok":
         response.status_code = 503
+    if services.alert_webhook_secret.strip():
+        report = report.model_copy(update={"secret_required": True})
     return report

@@ -47,6 +47,8 @@ Variables read by ``Settings.from_env``:
                         limit incidents are still triaged and one summary page per minute is sent.
   ``PAGE_FAILURE_READY_THRESHOLD`` consecutive failed pages at which ``/readyz`` reports the pager
                         check as failing (default 3, minimum 1; bad values fall back to 3).
+  ``DEMO_MODE``         default false; with ``DRY_RUN=true`` it enables the session-scoped Tamper
+                        routes of the Evidence Panel (``/api/demo/incidents/{id}/tamper``).
   ``DRY_RUN``           default true; registers ``/api/demo/*`` (simulated replies, outbox). When false the
                         app refuses to start unless ``ALERT_WEBHOOK_SECRET``, ``API_READ_SECRET``, the
                         Africa's Talking username, API key and webhook secret, and ``ONCALL_PHONE_NUMBER``
@@ -154,6 +156,7 @@ class Settings(BaseModel):
     page_failure_ready_threshold: int = Field(default=DEFAULT_PAGE_FAILURE_READY_THRESHOLD, ge=1)
     allow_query_secret: bool = False  # legacy opt-in for ?secret= on the SMS webhook
     dry_run: bool = True  # enables the demo routes; safe default, same as AfricasTalkingSettings
+    demo_mode: bool = False  # enables the demo-only Tamper routes (needs dry_run)
 
     def validate_for_runtime(self) -> None:
         """Refuse unsafe configuration (Req 11.1, 11.4). Raises ``ConfigError`` naming variables only.
@@ -259,4 +262,5 @@ class Settings(BaseModel):
             allow_query_secret=source.get("ALLOW_QUERY_SECRET", "").strip().lower()
             in _QUERY_SECRET_TRUE_VALUES,
             dry_run=source.get("DRY_RUN", "true").strip().lower() in (_TRUE_VALUES | {""}),
+            demo_mode=source.get("DEMO_MODE", "false").strip().lower() in _TRUE_VALUES,
         )

@@ -6,10 +6,10 @@ Requirements: 1.1, 1.2, 1.3, 4.2, 4.3, 4.5.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated, Any, Final, Protocol
+from typing import Annotated, Any, Final, Literal, Protocol
 from uuid import UUID
 
 from fastapi import Depends, Request
@@ -49,6 +49,8 @@ __all__ = [
 
 
 
+def _rule_source(service_name: str) -> Literal["AI", "RULE"]:
+    return "RULE"
 class WorkflowGraph(Protocol):
     """The slice of a compiled LangGraph used by the API."""
 
@@ -116,6 +118,12 @@ class AppServices:
     triage_wait_seconds: float = 2.0
     #: Sleep used while waiting (injectable for tests).
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    #: Enables the demo-only Tamper routes (``DEMO_MODE=true``; the demo router needs dry run anyway).
+    demo_mode: bool = False
+    #: Raw telemetry lines for a service, for the Evidence Panel (redacted by the route). ``None`` = none.
+    raw_logs: Callable[[str], Awaitable[Sequence[str]]] | None = None
+    #: How the latest page summary for a service was produced: model (``AI``) or deterministic (``RULE``).
+    summary_source: Callable[[str], Literal["AI", "RULE"]] = _rule_source
 
     @property
     def lifecycle(self) -> Lifecycle:

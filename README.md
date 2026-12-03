@@ -1,6 +1,6 @@
 # Pagemaster
 
-Two-way incident response over SMS, reviving 1990s Motorola Advisor paging for modern cloud DevOps. A monitoring alert comes in, an agent triages it using read-only Model Context Protocol (MCP) telemetry, and a sanitized single-SMS pager message (at most 160 GSM-7 septets, with a short title for each reply option) goes to the on-call engineer. Nothing touches infrastructure until the engineer replies `<TOKEN>-1` or `<TOKEN>-2`. A deterministic Tripwire check then validates the target host and approved runbook before remediation runs.
+Two-way incident response over SMS, reviving 1990s two-way pager workflows for modern cloud DevOps. A monitoring alert comes in, an agent triages it using read-only Model Context Protocol (MCP) telemetry, and a sanitized single-SMS pager message (at most 160 GSM-7 septets, with a short title for each reply option) goes to the on-call engineer. Nothing touches infrastructure until the engineer replies `<TOKEN>-1` or `<TOKEN>-2`. A deterministic Tripwire check then validates the target host and approved runbook before remediation runs.
 
 ## How It Works
 
@@ -17,7 +17,7 @@ Two-way incident response over SMS, reviving 1990s Motorola Advisor paging for m
 Pagemaster was built using Kiro's spec-driven workflow, steering guardrails, and automated agent hooks under `.kiro/`:
 
 * **Spec-Driven Development (`.kiro/specs/pagemaster-core/`):** Formalized EARS acceptance criteria (`requirements.md`), hexagonal component boundaries and correctness invariants (`design.md`), and wave-ordered execution tasks (`tasks.md`).
-* **Steering Policies (`.kiro/steering/pagemaster-standards.md`):** Always-on rules enforcing zero framework/SDK imports inside `backend/app/agents/`, strict `mypy --strict` typing, `READ ONLY` SQL transactions, and `<= 160` GSM-7 septet pager invariants.
+* **Steering Policies (`.kiro/steering/*.md`):** Always-on rules enforcing zero framework/SDK imports inside `backend/app/agents/`, strict `mypy --strict` typing, `READ ONLY` SQL transactions, and `<= 160` GSM-7 septet pager invariants.
 * **Agent Hooks (`.kiro/hooks/pbt-on-save.json`):** A `PostFileSave` hook that automatically executes the Hypothesis property-based test suite whenever agent, MCP, or guardrail modules are modified.
 * **What Property-Based Testing Caught:** Running 200-example Hypothesis fuzzing (`backend/tests/test_properties.py`) uncovered and verified critical edge cases that standard unit tests missed:
   * **Log Timestamp vs. IPv6 False Positives:** Ensuring colon-delimited timestamps (`12:30:45`) and MAC-like IDs survive sanitization while genuine IPv6 addresses (`::1`, `2001:db8::...`, `fe80::...`) and multi-part JWTs are stripped without exceeding the 160-character budget.
@@ -41,7 +41,7 @@ backend/app/mcp/        FastMCP read-only telemetry server
 backend/app/api/        FastAPI webhook and read/demo routes
 backend/tests/          Pytest integration and Hypothesis property-based test suites
 database/               PostgreSQL scripts: 10_schema.sql, 20_roles.sql, 30_demo_seed.sql, migrations/
-frontend/index.html     1990s Motorola Advisor retro LCD pager simulator
+frontend/index.html     PAGEMASTER // ADVISOR-1 retro LCD pager simulator with an Evidence Panel
 
 ## Run with Docker
 

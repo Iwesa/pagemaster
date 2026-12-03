@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 from contextlib import AsyncExitStack
+from typing import Final
 
 from backend.app.agents.graph import build_graph, compile_with_postgres
 from backend.app.agents.ports import Ports
@@ -30,6 +32,24 @@ from backend.app.services.telemetry_adapters import DatabaseTelemetry, Simulated
 __all__ = ["ServiceContainer", "build_in_memory_services", "build_real_services"]
 
 logger = logging.getLogger("pagemaster.container")
+
+#: Seeded sample telemetry for in-memory mode. Some lines carry an address, an e-mail and a bearer
+#: token on purpose, so the Evidence Panel shows the redaction applied before display.
+DEMO_RAW_LOGS: Final[Mapping[str, tuple[str, ...]]] = {
+    "auth-db": (
+        "ERROR DB_POOL_EXHAUSTED remaining connection slots are reserved (client 10.0.4.17)",
+        "WARN - pgbouncer wait queue 212 for user ops@example.com",
+        "ERROR DB_POOL_EXHAUSTED idle in transaction sessions pinned (Authorization: Bearer abcdef1234567890abcdef)",
+    ),
+    "payment-gateway": (
+        "ERROR UPSTREAM_TIMEOUT acquirer call exceeded 5000 ms (upstream 192.168.12.8)",
+        "WARN - retry budget exhausted for merchant billing@example.com",
+    ),
+    "ledger-worker": (
+        "ERROR DLQ_BACKLOG dead-letter queue depth 48211 (consumer 2001:db8::7)",
+        "WARN - batch replay paused",
+    ),
+}
 
 ServiceContainer = AppServices
 
@@ -55,6 +75,10 @@ def build_in_memory_services(settings: Settings) -> ServiceContainer:
     async def reseed_noop() -> int:  # static telemetry has no logs to age out
         return 0
 
+    async def sample_logs(service_name: str) -> list[str]:
+        return list(DEMO_RAW_LOGS.get(service_name, ()))
+
+
     return AppServices(
         graph=build_graph(ports, MemorySaver()),
         page_gate=page_gate,
@@ -70,6 +94,8 @@ def build_in_memory_services(settings: Settings) -> ServiceContainer:
         api_read_secret=settings.api_read_secret,
         allow_query_secret=settings.allow_query_secret,
         reseed=reseed_noop,
+        demo_mode=settings.demo_mode,
+        raw_logs=sample_logs,
         approval_ttl_seconds=settings.approval_ttl_seconds,
         inflight_stale_seconds=settings.inflight_stale_seconds,
         triage_timeout_seconds=settings.triage_timeout_seconds,
@@ -127,10 +153,12 @@ async def build_real_services(settings: Settings, stack: AsyncExitStack) -> Serv
     stack.push_async_callback(sms.aclose)
 
     telemetry: DatabaseTelemetry | McpSubprocessTelemetry
+    evidence_store: TelemetryStore | None = None
     if settings.mcp_transport == "inprocess":
         telemetry_store = TelemetryStore(settings.mcp_reader_database_url or None)
         stack.push_async_callback(telemetry_store.close)
         telemetry = DatabaseTelemetry(telemetry_store)
+        evidence_store = telemetry_store
     else:
         mcp_telemetry = McpSubprocessTelemetry(
             settings.mcp_reader_database_url or settings.database_url,
@@ -143,6 +171,17 @@ async def build_real_services(settings: Settings, stack: AsyncExitStack) -> Serv
         gemini_api_key=settings.gemini_api_key, openai_api_key=settings.openai_api_key
     )
     stack.push_async_callback(summarizer.aclose)
+
+    if evidence_store is None and settings.dry_run:
+        # Evidence Panel only: its own read-only (mcp_reader) store; never created in live mode.
+        evidence_store = TelemetryStore(settings.mcp_reader_database_url or None)
+        stack.push_async_callback(evidence_store.close)
+    log_store = evidence_store
+
+    async def evidence_logs(service_name: str) -> list[str]:
+        assert log_store is not None
+        ctx = await log_store.get_incident_context(service_name)
+        return [f"{e.level} {e.error_code or '-'} {e.message}" for e in ctx.recent_logs[:5]]
 
     async def ping_postgres() -> None:
         # After an outage, an idle pooled connection is dead until first use; asyncpg drops it on
@@ -183,6 +222,9 @@ async def build_real_services(settings: Settings, stack: AsyncExitStack) -> Serv
         api_read_secret=settings.api_read_secret,
         allow_query_secret=settings.allow_query_secret,
         reseed=reseed if settings.dry_run else None,  # live mode never reseeds demo logs (Req 11.2)
+        demo_mode=settings.demo_mode and settings.dry_run,
+        raw_logs=evidence_logs if log_store is not None and settings.dry_run else None,
+        summary_source=summarizer.source_for,
         ping_postgres=ping_postgres,
         ping_redis=ping_redis,
         page_failure_ready_threshold=settings.page_failure_ready_threshold,

@@ -3,27 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pagemaster Advisor</title>
+<title>PAGEMASTER // ADVISOR-1</title>
 <style>
-  :root { --lcd-bg:#b5c29a; --lcd-ink:#1f2a17; --lcd-dim:#8f9d77; }
+  :root { --lcd-bg:#b5c29a; --lcd-ink:#1f2a17; --lcd-dim:#8f9d77; --ring:#ffd54a; }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
          background:#2b2b2b; font-family:"Courier New",monospace; padding:16px; }
-  .pager { width:340px; padding:22px 20px 26px; border-radius:26px 26px 40px 40px;
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .layout { display:flex; flex-wrap:wrap; gap:20px; align-items:flex-start; justify-content:center;
+            width:100%; max-width:960px; }
+  :focus-visible { outline:3px solid var(--ring); outline-offset:2px; }
+
+  .pager { width:min(340px,100%); flex:0 0 auto; padding:22px 20px 26px; border-radius:26px 26px 40px 40px;
            background:linear-gradient(160deg,#3a3d42,#1c1e21); border:2px solid #0d0e10;
            box-shadow:0 10px 30px rgba(0,0,0,.7), inset 0 2px 2px rgba(255,255,255,.15); }
-  .brand { display:flex; justify-content:space-between; color:#d7d7d7; font:bold 13px Arial,sans-serif;
-           letter-spacing:2px; margin-bottom:10px; }
-  .brand span:last-child { color:#9aa; font-weight:normal; letter-spacing:1px; }
+  .brand { color:#d7d7d7; font:bold 13px Arial,sans-serif; letter-spacing:2px; margin-bottom:10px; }
   .lcd { background:var(--lcd-bg); color:var(--lcd-ink); border:4px solid #0d0e10; border-radius:6px;
          padding:8px 10px; box-shadow:inset 0 0 12px rgba(0,0,0,.45); min-height:196px; }
-  .status { display:flex; justify-content:space-between; font-size:11px; border-bottom:1px solid var(--lcd-dim);
-            padding-bottom:3px; margin-bottom:6px; }
-  .msg { font-size:15px; line-height:1.25; white-space:pre-wrap; word-break:break-all; min-height:96px;
-         text-transform:uppercase; }
+  .status { display:flex; justify-content:space-between; gap:8px; font-size:11px;
+            border-bottom:1px solid var(--lcd-dim); padding-bottom:3px; margin-bottom:6px; }
+  .msg { font-size:15px; line-height:1.25; white-space:pre-wrap; overflow-wrap:break-word; word-break:normal;
+         min-height:96px; text-transform:uppercase; }
   .count { font-size:11px; text-align:right; color:#3d4a2d; }
-  .list { margin-top:6px; border-top:1px solid var(--lcd-dim); padding-top:4px; font-size:12px; }
-  .list div { display:flex; justify-content:space-between; }
+  .list { margin-top:6px; border-top:1px solid var(--lcd-dim); padding-top:4px; font-size:12px;
+          display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr); column-gap:8px; row-gap:2px; }
+  .list span { overflow-wrap:break-word; min-width:0; }
+  .list span:nth-child(even) { text-align:right; }
+  .hash, .tok { overflow-wrap:anywhere; }
+  .nw { white-space:nowrap; }
+  .hash { font-size:11px; color:#9fb0a0; }
+
   .buttons { display:flex; gap:10px; margin-top:16px; }
   button { font:bold 12px Arial,sans-serif; letter-spacing:1px; cursor:pointer; color:#e8e8e8;
            background:linear-gradient(#5a5e64,#33363a); border:1px solid #000; border-radius:14px;
@@ -31,7 +41,7 @@
   button:active { transform:translateY(2px); box-shadow:0 1px 0 #0b0c0d; }
   button:disabled { opacity:.45; cursor:not-allowed; }
   .reply button { background:linear-gradient(#6a7a4a,#3d4a2d); }
-  .label { color:#9aa; font:11px Arial,sans-serif; margin:14px 0 4px; letter-spacing:1px; }
+  .label { display:block; color:#9aa; font:11px Arial,sans-serif; margin:14px 0 4px; letter-spacing:1px; }
   .bezel { display:flex; align-items:center; gap:10px; margin-top:12px; }
   .bezel button { flex:0 0 76px; padding:6px; }
   .page { color:#9aa; font:11px Arial,sans-serif; letter-spacing:1px; }
@@ -39,23 +49,51 @@
             font:12px "Courier New",monospace; }
   .banner { background:#8a5a00; color:#fff; font:bold 12px Arial,sans-serif; letter-spacing:1px;
             text-align:center; padding:6px; border-radius:6px; margin-bottom:8px; }
-  .banner[hidden] { display:none; }
   .blink { animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity:0; } }
+
+  .evidence-wrap { flex:1 1 360px; width:min(560px,100%); max-width:560px; min-width:0; color:#d7d7d7;
+                   background:#1c1e21; border:2px solid #0d0e10; border-radius:14px; padding:12px 14px;
+                   font:12px/1.4 "Courier New",monospace; box-shadow:0 10px 30px rgba(0,0,0,.6); }
+  .ev-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .ev-head h2 { margin:0; font:bold 13px Arial,sans-serif; letter-spacing:2px; }
+  .ev-head button { flex:0 0 auto; padding:6px 12px; }
+  .ev-note { margin:8px 0 0; color:#9aa; overflow-wrap:break-word; }
+  .evidence-wrap section { margin-top:12px; border-top:1px solid #3a3d42; padding-top:8px; }
+  .evidence-wrap h3, .evidence-wrap h4 { margin:0 0 6px; font:bold 11px Arial,sans-serif; letter-spacing:1px; color:#9aa; }
+  .evidence-wrap ol, .evidence-wrap ul { margin:0; padding:0; list-style:none; }
+  .ev-events li { display:flex; flex-wrap:wrap; gap:2px 8px; padding:3px 0; border-bottom:1px dotted #3a3d42; }
+  .ev-events .seq { color:#9aa; }
+  .ev-events .pl { flex:1 0 100%; color:#b9c2b0; overflow-wrap:break-word; }
+  .ev-events li.altered { background:#4a1f1f; }
+  .ev-gates li { display:flex; justify-content:space-between; gap:8px; padding:2px 0; }
+  .ev-gates .on { color:#9be37a; }
+  .ev-gates .off { color:#c9a14a; }
+  .chainrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:4px; font:bold 11px Arial,sans-serif; letter-spacing:1px;
+           background:#3a3d42; color:#e8e8e8; }
+  .badge.ok { background:#2f6b2f; }
+  .badge.bad { background:#a32626; }
+  .badge.ai { background:#2b4f8a; }
+  .badge.rule { background:#5a5e64; }
+  .ev-tamper { display:flex; gap:10px; margin-top:8px; }
+  .ev-tamper button { padding:6px 10px; }
+  .cmp { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+  .cmp li, .cmp p { margin:0 0 4px; overflow-wrap:break-word; }
+  .cmp > div { min-width:0; }
 </style>
 </head>
 <body>
-<!-- When ALERT_WEBHOOK_SECRET is set on the server, enter it in the password field below.
-     It is kept in the input element only (never stored) and sent as "Authorization: Bearer <secret>"
-     with the simulated alert buttons. Without it those buttons get 401. -->
+<h1 class="sr">PAGEMASTER // ADVISOR-1 pager simulator</h1>
+<div class="layout">
 <main class="pager">
-  <div class="banner" id="banner" hidden></div>
-  <div class="brand"><span>MOTOROLA</span><span>ADVISOR</span></div>
-  <section class="lcd" aria-live="polite">
-    <div class="status"><span id="conn">LINK ...</span><span id="clock">--:--:--</span></div>
-    <div class="msg" id="msg">NO MESSAGES</div>
+  <div class="banner" id="banner" role="status" aria-live="polite" hidden></div>
+  <div class="brand">PAGEMASTER // ADVISOR-1</div>
+  <section class="lcd" aria-label="Pager display">
+    <div class="status"><span id="conn" aria-live="polite">LINK ...</span><span id="clock">--:--:--</span></div>
+    <div class="msg" id="msg" aria-live="polite" aria-atomic="true">NO MESSAGES</div>
     <div class="count" id="count"></div>
-    <div class="list" id="list"></div>
+    <div class="list" id="list" aria-live="polite"></div>
   </section>
 
   <div class="bezel">
@@ -63,45 +101,134 @@
     <span class="page" id="page">0/0</span>
   </div>
 
-  <div class="label">ALERT SECRET (ONLY IF ALERT_WEBHOOK_SECRET IS SET)</div>
-  <input class="secret" id="secret" type="password" autocomplete="off" placeholder="bearer secret (memory only)">
+  <!-- Shown only when /readyz reports secret_required: true (ALERT_WEBHOOK_SECRET is set on the server).
+       Kept in the input element only (never stored) and sent as "Authorization: Bearer <secret>"
+       with the simulated alert buttons. -->
+  <div id="secretField" hidden>
+    <label class="label" for="secret">ALERT SECRET</label>
+    <input class="secret" id="secret" type="password" autocomplete="off" placeholder="bearer secret (memory only)">
+  </div>
 
-  <div class="label">READ KEY (ONLY IF API_READ_SECRET IS SET, LIVE MODE)</div>
+  <label class="label" for="readkey">READ KEY (LIVE MODE ONLY)</label>
   <input class="secret" id="readkey" type="password" autocomplete="off" placeholder="read key (memory only)">
 
-  <div class="label">SIMULATE ALERT</div>
-  <div class="buttons" id="alerts"></div>
+  <div class="label" id="alertsLabel">SIMULATE ALERT</div>
+  <div class="buttons" id="alerts" role="group" aria-labelledby="alertsLabel"></div>
 
-  <div class="label">REPLY TO SELECTED PAGE</div>
-  <div class="buttons reply">
+  <div class="label" id="replyLabel">REPLY TO SELECTED PAGE</div>
+  <div class="buttons reply" role="group" aria-labelledby="replyLabel">
     <button id="r1" type="button" disabled>-1</button>
     <button id="r2" type="button" disabled>-2</button>
   </div>
 </main>
 
+<aside class="evidence-wrap" aria-labelledby="evTitle">
+  <div class="ev-head">
+    <h2 id="evTitle">EVIDENCE</h2>
+    <button id="evToggle" type="button" aria-expanded="true" aria-controls="evidence">HIDE</button>
+  </div>
+  <div id="evidence">
+    <p class="ev-note" id="evFor" aria-live="polite">NO INCIDENT SELECTED</p>
+
+    <section aria-labelledby="hAudit">
+      <h3 id="hAudit">AUDIT EVENTS</h3>
+      <ol class="ev-events" id="events"></ol>
+    </section>
+
+    <section aria-labelledby="hGates">
+      <h3 id="hGates">RESOLUTION GATES</h3>
+      <ul class="ev-gates" id="gates" aria-live="polite">
+        <li data-gate="tripwire_passed"><span>tripwire_passed</span><span class="off">PENDING</span></li>
+        <li data-gate="step_executed"><span>step_executed</span><span class="off">PENDING</span></li>
+        <li data-gate="confirmation_sent"><span>confirmation_sent</span><span class="off">PENDING</span></li>
+        <li data-gate="audit_committed"><span>audit_committed</span><span class="off">PENDING</span></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="hChain">
+      <h3 id="hChain">SHA-256 HASH CHAIN</h3>
+      <div class="chainrow">
+        <span class="badge" id="chain" aria-live="polite">CHAIN UNKNOWN</span>
+        <span id="chainNote"></span>
+      </div>
+      <div class="ev-tamper" id="tamperRow" hidden>
+        <button id="tamper" type="button">Tamper</button>
+        <button id="restore" type="button">Restore</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="hCmp">
+      <h3 id="hCmp">RAW LOGS VS PAGE</h3>
+      <div class="cmp">
+        <div>
+          <h4>RAW LOGS (REDACTED)</h4>
+          <ul id="logs"></ul>
+        </div>
+        <div>
+          <h4>PAGE <span id="pageCount"></span> <span class="badge" id="src">-</span></h4>
+          <p id="pageText">-</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</aside>
+</div>
+
 <script>
 (function () {
   "use strict";
   var POLL_MS = 2000;
+  var HOLD_MS = 3000;       // how long a confirmation (INC-XX RESOLVED) stays on the LCD
   var ALERTS = [
     { label: "AUTH-DB", service_name: "auth-db", error_code: "DB_POOL_EXHAUSTED" },
     { label: "PAY-GW", service_name: "payment-gateway", error_code: "UPSTREAM_TIMEOUT" },
     { label: "LEDGER", service_name: "ledger-worker", error_code: "DLQ_BACKLOG" }
   ];
   var CODE_RE = /^INC-([A-Z0-9]{2})(?: |$)/;
+  var CONFIRM_RE = /^INC-[A-Z0-9]{2} RESOLVED$/;
+  var WORD_RE = /(\S+)/;      // words; long runs (hashes, tokens) may wrap anywhere, hyphenated words never split
 
   var $ = function (id) { return document.getElementById(id); };
   var conn = $("conn"), clock = $("clock"), msg = $("msg"), count = $("count"), list = $("list");
   var r1 = $("r1"), r2 = $("r2"), nextBtn = $("next"), pageEl = $("page"), secretEl = $("secret");
-  var bannerEl = $("banner"), readKeyEl = $("readkey");
+  var bannerEl = $("banner"), readKeyEl = $("readkey"), secretField = $("secretField");
   var awaiting = [];          // AWAITING_APPROVAL incidents, as returned by the API
   var selectedId = null;      // incident_id; stays stable across polls while still awaiting
   var lastOutbox = [];
   var lastIncidents = [];
   var awaitingId = null;
   var demoEnabled = true;
+  var seenConfirms = null;    // null until the first outbox is loaded (old confirmations never replay)
+  var holdText = null, holdUntil = 0, holdTimer = null;
+  var sessionId = makeSessionId();
+  var evidenceOpen = !(window.matchMedia && window.matchMedia("(max-width: 899px)").matches);
 
   function setText(el, text) { el.textContent = text; }
+  function make(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (text !== undefined) { e.textContent = text; }
+    return e;
+  }
+  // Long unbroken runs (24+ characters) go in .tok spans, the only place anywhere-wrapping applies.
+  // Hyphenated words go in .nw spans so a line never breaks inside "ledger-worker".
+  function appendRich(parent, text) {
+    text.split(WORD_RE).forEach(function (part, i) {
+      if (part === "") { return; }
+      if (i % 2 === 0) { parent.appendChild(document.createTextNode(part)); }
+      else if (part.length >= 24) { parent.appendChild(make("span", "tok", part)); }
+      else if (part.indexOf("-") >= 0) { parent.appendChild(make("span", "nw", part)); }
+      else { parent.appendChild(document.createTextNode(part)); }
+    });
+  }
+  function setRich(el, text) { el.textContent = ""; appendRich(el, text); }
+  function makeSessionId() {
+    var bytes = new Uint8Array(16), hex = "";
+    if (window.crypto && window.crypto.getRandomValues) { window.crypto.getRandomValues(bytes); }
+    else { for (var i = 0; i < 16; i++) { bytes[i] = Math.floor(Math.random() * 256); } }
+    for (var j = 0; j < bytes.length; j++) { hex += (bytes[j] < 16 ? "0" : "") + bytes[j].toString(16); }
+    return "s-" + hex;
+  }
 
   // NO_ACTION: the page had no approved runbook, so a human must respond manually.
   var STATE_LABELS = { NO_ACTION: "NO ACTION" };
@@ -128,7 +255,15 @@
   // Newest pager text for an incident (outbox is newest first and carries incident_id).
   function messageFor(incidentId) {
     for (var i = 0; i < lastOutbox.length; i++) {
-      if (lastOutbox[i].incident_id === incidentId) { return String(lastOutbox[i].text); }
+      if (lastOutbox[i].incident_id === incidentId && !CONFIRM_RE.test(String(lastOutbox[i].text))) {
+        return String(lastOutbox[i].text);
+      }
+    }
+    return null;
+  }
+  function newestPage() {
+    for (var i = 0; i < lastOutbox.length; i++) {
+      if (!CONFIRM_RE.test(String(lastOutbox[i].text))) { return String(lastOutbox[i].text); }
     }
     return null;
   }
@@ -137,6 +272,27 @@
   function codeFrom(text) {
     var m = text === null ? null : CODE_RE.exec(text);
     return m ? m[1] : null;
+  }
+
+  // A confirmation that was not in the outbox before holds the LCD for HOLD_MS.
+  function noteConfirmations() {
+    var fresh = null;
+    var known = seenConfirms === null;
+    if (known) { seenConfirms = {}; }
+    for (var i = lastOutbox.length - 1; i >= 0; i--) {
+      var m = lastOutbox[i], text = String(m.text);
+      if (!CONFIRM_RE.test(text)) { continue; }
+      var key = String(m.sent_at) + "|" + text;
+      if (seenConfirms[key]) { continue; }
+      seenConfirms[key] = true;
+      if (!known) { fresh = text; }
+    }
+    if (fresh !== null) {
+      holdText = fresh;
+      holdUntil = Date.now() + HOLD_MS;
+      if (holdTimer !== null) { clearTimeout(holdTimer); }
+      holdTimer = setTimeout(function () { holdTimer = null; renderPager(); }, HOLD_MS + 50);
+    }
   }
 
   function renderPager() {
@@ -161,11 +317,20 @@
       setText(count, "");
       return;
     }
+    if (holdText !== null && Date.now() < holdUntil) {   // confirmation stays for 3 s
+      setRich(msg, holdText);
+      setText(count, holdText.length + "/160");
+      return;
+    }
     var text = null;
     if (awaitingId !== null) { text = messageFor(awaitingId); }
-    if (text === null && awaitingId === null && lastOutbox.length > 0) { text = String(lastOutbox[0].text); }
-    if (text === null) { setText(msg, awaitingId !== null ? "NO PAGE FOR THIS INCIDENT" : "NO MESSAGES"); setText(count, ""); return; }
-    setText(msg, text);
+    if (text === null && awaitingId === null) { text = newestPage(); }
+    if (text === null) {
+      setText(msg, awaitingId !== null ? "NO PAGE FOR THIS INCIDENT" : "NO MESSAGES");
+      setText(count, "");
+      return;
+    }
+    setRich(msg, text);
     setText(count, text.length + "/160");
   }
 
@@ -173,14 +338,10 @@
     lastIncidents = incidents;
     list.textContent = "";
     incidents.slice(0, 4).forEach(function (inc) {
-      var row = document.createElement("div");
-      var left = document.createElement("span");
-      var right = document.createElement("span");
-      setText(left, inc.service_name + " " + inc.error_code);
-      setText(right, STATE_LABELS[inc.state] || String(inc.state).replace("_", " "));
-      row.appendChild(left);
-      row.appendChild(right);
-      list.appendChild(row);
+      var left = make("span", "");
+      appendRich(left, inc.service_name + " " + inc.error_code);
+      list.appendChild(left);
+      list.appendChild(make("span", "", STATE_LABELS[inc.state] || String(inc.state).replace(/_/g, " ")));
     });
     awaiting = incidents.filter(function (inc) {
       return inc.state === "AWAITING_APPROVAL" && typeof inc.incident_id === "string";
@@ -189,7 +350,7 @@
   }
 
   function authHeaders() {
-    var s = secretEl.value;
+    var s = secretField.hidden ? "" : secretEl.value;
     return s ? { "Authorization": "Bearer " + s } : {};
   }
   function readHeaders() {
@@ -197,13 +358,128 @@
     return k ? { "Authorization": "Bearer " + k } : {};
   }
   // Banner only while /readyz reports dry_run true; hidden otherwise or when unreachable. textContent only.
+  // The alert-secret field shows only when /readyz reports secret_required: true.
   function pollBanner() {
     fetch("/readyz").then(function (res) { return res.json(); }).then(function (body) {
       var dry = body !== null && body.dry_run === true;
       setText(bannerEl, dry ? "DRY RUN - SIMULATED PAGES, NO REAL SMS" : "");
       bannerEl.hidden = !dry;
-    }).catch(function () { setText(bannerEl, ""); bannerEl.hidden = true; });
+      var needSecret = body !== null && body.secret_required === true;
+      if (!needSecret) { secretEl.value = ""; }
+      secretField.hidden = !needSecret;
+    }).catch(function () {
+      setText(bannerEl, ""); bannerEl.hidden = true;
+      secretEl.value = ""; secretField.hidden = true;
+    });
   }
+
+  // ---- Evidence Panel ----
+  var evToggle = $("evToggle"), evBody = $("evidence"), evFor = $("evFor");
+  var chainEl = $("chain"), chainNote = $("chainNote"), tamperRow = $("tamperRow");
+  var evidenceId = null;
+
+  function evidenceTarget() {
+    if (awaitingId !== null) { return awaitingId; }
+    for (var i = 0; i < lastIncidents.length; i++) {
+      if (typeof lastIncidents[i].incident_id === "string") { return lastIncidents[i].incident_id; }
+    }
+    return null;
+  }
+  function summarize(payload) {
+    var parts = [];
+    Object.keys(payload || {}).forEach(function (k) {
+      var v = payload[k];
+      parts.push(k + "=" + (typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)));
+    });
+    var s = parts.join(" ");
+    return s.length > 120 ? s.slice(0, 117) + "..." : s;
+  }
+  function clearEvidence(note) {
+    setText(evFor, note);
+    $("events").textContent = "";
+    $("logs").textContent = "";
+    setText($("pageText"), "-");
+    setText($("pageCount"), "");
+    setText($("src"), "-");
+    $("src").className = "badge";
+    setText(chainEl, "CHAIN UNKNOWN");
+    chainEl.className = "badge";
+    setText(chainNote, "");
+    tamperRow.hidden = true;
+    renderGates(null);
+  }
+  function renderGates(gates) {
+    var items = $("gates").children;
+    for (var i = 0; i < items.length; i++) {
+      var name = items[i].getAttribute("data-gate");
+      var on = gates !== null && gates[name] === true;
+      var state = items[i].lastChild;
+      setText(state, on ? "PASS" : "PENDING");
+      state.className = on ? "on" : "off";
+    }
+  }
+  function renderEvidence(ev) {
+    setRich(evFor, ev.service_name + " / " + String(ev.state).replace(/_/g, " "));
+    var events = $("events");
+    events.textContent = "";
+    ev.events.forEach(function (e) {
+      var li = make("li", e.altered ? "altered" : "");
+      li.appendChild(make("span", "seq", "#" + e.seq));
+      li.appendChild(make("span", "etype", e.event_type));
+      var h = make("span", "hash", String(e.hash).slice(0, 12));
+      h.title = e.hash;
+      li.appendChild(h);
+      var pl = summarize(e.payload);
+      if (pl !== "") { var plEl = make("span", "pl"); appendRich(plEl, pl); li.appendChild(plEl); }
+      events.appendChild(li);
+    });
+    renderGates(ev.gates);
+    var ok = ev.chain.verified === true;
+    setText(chainEl, ok ? "CHAIN VERIFIED" : "CHAIN BROKEN");
+    chainEl.className = "badge " + (ok ? "ok" : "bad");
+    setText(chainNote, ok ? (ev.chain.tampered ? "" : String(ev.events.length) + " rows") :
+      "row #" + ev.chain.broken_at + " does not match its hash");
+    tamperRow.hidden = ev.demo_mode !== true;
+    var logs = $("logs");
+    logs.textContent = "";
+    if (ev.raw_logs.length === 0) { logs.appendChild(make("li", "", "NO LOG LINES")); }
+    ev.raw_logs.forEach(function (line) {
+      var li = make("li", "");
+      appendRich(li, line);
+      logs.appendChild(li);
+    });
+    var pageText = ev.page.text;
+    setText($("pageCount"), ev.page.septets + "/" + ev.page.limit);
+    if (pageText === null) { setText($("pageText"), "NO PAGE SENT"); } else { setRich($("pageText"), pageText); }
+    setText($("src"), ev.page.source);
+    $("src").className = "badge " + (ev.page.source === "AI" ? "ai" : "rule");
+  }
+  function pollEvidence() {
+    if (!evidenceOpen) { return; }
+    if (!demoEnabled) { clearEvidence("EVIDENCE NEEDS DRY RUN MODE"); return; }
+    evidenceId = evidenceTarget();
+    if (evidenceId === null) { clearEvidence("NO INCIDENT SELECTED"); return; }
+    var forId = evidenceId;
+    api("GET", "/api/demo/incidents/" + encodeURIComponent(forId) + "/evidence", undefined,
+        { "X-Demo-Session": sessionId }).then(function (ev) {
+      if (forId === evidenceId && evidenceOpen) { renderEvidence(ev); }
+    }).catch(function (e) {
+      if (e && e.status === 404) { clearEvidence("EVIDENCE UNAVAILABLE"); }
+    });
+  }
+  function setEvidenceOpen(open) {
+    evidenceOpen = open;
+    evBody.hidden = !open;
+    evToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    setText(evToggle, open ? "HIDE" : "SHOW");
+    if (open) { pollEvidence(); }
+  }
+  function tamper(method) {
+    if (evidenceId === null) { return; }
+    api(method, "/api/demo/incidents/" + encodeURIComponent(evidenceId) + "/tamper", undefined,
+        { "X-Demo-Session": sessionId }).then(pollEvidence).catch(function () { setText(conn, "SEND FAIL"); });
+  }
+
   function poll() {
     pollBanner();
     var incidentsP = api("GET", "/api/incidents", undefined, readHeaders());
@@ -215,7 +491,9 @@
       setText(conn, "LINK OK");
       renderIncidents(res[0]);
       lastOutbox = res[1] !== null ? res[1] : [];
+      noteConfirmations();
       renderPager();
+      pollEvidence();
     }).catch(function (e) {
       setText(conn, e && e.status === 401 ? "READ KEY NEEDED" : "NO LINK");
     });
@@ -249,10 +527,15 @@
     if (awaiting.length < 2) { return; }
     selectedId = awaiting[(selectedIndex() + 1) % awaiting.length].incident_id;
     renderPager();
+    pollEvidence();
   });
   r1.addEventListener("click", function () { reply(1); });
   r2.addEventListener("click", function () { reply(2); });
+  evToggle.addEventListener("click", function () { setEvidenceOpen(!evidenceOpen); });
+  $("tamper").addEventListener("click", function () { tamper("POST"); });
+  $("restore").addEventListener("click", function () { tamper("DELETE"); });
 
+  setEvidenceOpen(evidenceOpen);
   setInterval(function () { setText(clock, new Date().toTimeString().slice(0, 8)); }, 1000);
   poll();
   setInterval(poll, POLL_MS);
