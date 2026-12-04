@@ -16,8 +16,6 @@ from backend.tests.test_api import ALERT, _at_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 HTML = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-SESSION_A = "session-aaaaaaaa"
-SESSION_B = "session-bbbbbbbb"
 FORMER_BRAND = "".join(["moto", "rola"])  # built at runtime so no file or bytecode contains the word
 
 
@@ -41,8 +39,8 @@ def plain_client() -> Iterator[TestClient]:
 
 
 def _incident_id(c: TestClient) -> str:
-    resp = c.post("/webhooks/alerts", json=ALERT)
-    assert resp.status_code == 202
+    resp = c.post("/api/demo/alert", json=ALERT)
+    assert resp.status_code == 202, resp.text
     return str(resp.json()["incident_id"])
 
 
@@ -52,9 +50,8 @@ def _resolve(c: TestClient) -> str:
     return incident_id
 
 
-def _evidence(c: TestClient, incident_id: str, session: str | None = None) -> dict[str, Any]:
-    headers = {"X-Demo-Session": session} if session else {}
-    resp = c.get(f"/api/demo/incidents/{incident_id}/evidence", headers=headers)
+def _evidence(c: TestClient, incident_id: str) -> dict[str, Any]:
+    resp = c.get(f"/api/demo/incidents/{incident_id}/evidence")
     assert resp.status_code == 200, resp.text
     body: dict[str, Any] = resp.json()
     return body
@@ -101,32 +98,37 @@ def test_raw_logs_are_redacted(client: TestClient) -> None:
     assert "10.0.4.17" not in joined and "ops@example.com" not in joined and "abcdef1234567890" not in joined
 
 
-def test_tamper_flips_chain_for_that_session_only(client: TestClient) -> None:
+def test_tamper_flips_chain_in_this_session_only(client: TestClient) -> None:
     incident_id = _resolve(client)
-    resp = client.post(f"/api/demo/incidents/{incident_id}/tamper", headers={"X-Demo-Session": SESSION_A})
+    resp = client.post(f"/api/demo/incidents/{incident_id}/tamper")
     assert resp.status_code == 200 and resp.json()["status"] == "tampered"
-    broken = _evidence(client, incident_id, SESSION_A)
+    broken = _evidence(client, incident_id)
     assert broken["chain"]["verified"] is False and broken["chain"]["tampered"] is True
     assert broken["chain"]["broken_at"] == resp.json()["seq"]
     assert [e["altered"] for e in broken["events"]].count(True) == 1
-    assert _evidence(client, incident_id, SESSION_B)["chain"]["verified"] is True
-    assert _evidence(client, incident_id)["chain"]["verified"] is True
-    # The stored chain was never touched.
-    assert client.get(f"/api/incidents/{incident_id}/audit").json()["chain_valid"] is True
-    restored = client.delete(f"/api/demo/incidents/{incident_id}/tamper", headers={"X-Demo-Session": SESSION_A})
+
+    # The stored chain was never touched, and a visitor without the cookie cannot even see it.
+    services = client.app.state.services  # type: ignore[attr-defined]
+    import asyncio
+    from uuid import UUID
+
+    stored = asyncio.run(services.audit.records(UUID(incident_id)))
+    assert verify_chain(stored).valid
+    other = TestClient(client.app)
+    assert other.get(f"/api/demo/incidents/{incident_id}/evidence").status_code == 404
+
+    restored = client.delete(f"/api/demo/incidents/{incident_id}/tamper")
     assert restored.json() == {"status": "restored", "seq": None}
-    assert _evidence(client, incident_id, SESSION_A)["chain"]["verified"] is True
+    assert _evidence(client, incident_id)["chain"]["verified"] is True
 
 
-def test_tamper_needs_demo_mode_and_session(client: TestClient, plain_client: TestClient) -> None:
+def test_tamper_needs_demo_mode(client: TestClient, plain_client: TestClient) -> None:
     incident_id = _resolve(plain_client)
     url = f"/api/demo/incidents/{incident_id}/tamper"
-    assert plain_client.post(url, headers={"X-Demo-Session": SESSION_A}).status_code == 404
-    assert plain_client.delete(url, headers={"X-Demo-Session": SESSION_A}).status_code == 404
+    assert plain_client.post(url).status_code == 404
+    assert plain_client.delete(url).status_code == 404
     assert _evidence(plain_client, incident_id)["demo_mode"] is False
-    own = f"/api/demo/incidents/{_incident_id(client)}/tamper"
-    assert client.post(own).status_code == 422
-    assert client.post(own, headers={"X-Demo-Session": "x"}).status_code == 422
+    assert client.post("/api/demo/incidents/00000000-0000-0000-0000-0000000000f1/tamper").status_code == 404
 
 
 def test_evidence_unknown_incident_is_404(client: TestClient) -> None:
@@ -185,6 +187,7 @@ def test_accessibility_and_safe_dom() -> None:
     assert 'aria-expanded' in HTML and 'aria-controls="evidence"' in HTML
     for name in ("tripwire_passed", "step_executed", "confirmation_sent", "audit_committed"):
         assert name in HTML
-    for text in ("CHAIN VERIFIED", "CHAIN BROKEN", "Tamper", "secret_required", "X-Demo-Session"):
+    for text in ("CHAIN VERIFIED", "CHAIN BROKEN", "Tamper", "secret_required"):
         assert text in HTML
+    assert "X-Demo-Session" not in HTML  # the session is an HTTP-only cookie now
     assert "3000" in HTML  # confirmation hold

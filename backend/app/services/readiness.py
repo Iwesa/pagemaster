@@ -138,9 +138,11 @@ class ReadinessReport(BaseModel):
 
     status: Literal["ok", "unavailable"]
     dry_run: bool
-    channel: Literal["africastalking"] = "africastalking"
+    channel: Literal["africastalking", "telegram"] = "africastalking"
     #: ``True`` when POST /webhooks/alerts needs a bearer secret; ``None`` (omitted) otherwise.
     secret_required: bool | None = None
+    #: ``True`` when ``DEMO_MODE`` is on (the UI then uses the session-scoped demo routes); omitted otherwise.
+    demo_mode: bool | None = None
     checks: ReadinessChecks
 
 

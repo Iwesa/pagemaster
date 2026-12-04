@@ -9,8 +9,9 @@ Requirements: 1.1, 1.2, 1.3, 4.2, 4.3, 4.5, 10.4, 10.5.
 from __future__ import annotations
 
 import hmac
+import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Final, Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
@@ -51,11 +52,13 @@ __all__ = [
     "AlertDeduplicated",
     "AlertPayload",
     "SmsAck",
+    "accept_alert",
     "africastalking_sms",
     "authorize_inbound_sms",
     "receive_alert",
     "router",
     "secret_violation",
+    "telegram_update",
 ]
 
 logger = logging.getLogger("pagemaster.api")
@@ -175,9 +178,28 @@ async def receive_alert(
         payload = AlertPayload.model_validate_json(await _read_alert_body(request, services.max_alert_body_bytes))
     except ValidationError as exc:
         raise RequestValidationError(exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+    return await accept_alert(services, background, response, payload)
+
+
+def _check_duplicate_allowed(guard: Callable[[UUID], bool] | None, holder: UUID) -> None:
+    """Demo isolation: a duplicate may only fold into an incident the caller is allowed to see."""
+    if guard is not None and not guard(holder):
+        raise HTTPException(status_code=409, detail="alert is busy in another demo session")
+
+
+async def accept_alert(
+    services: AppServices,
+    background: BackgroundTasks,
+    response: Response,
+    payload: AlertPayload,
+    *,
+    duplicate_guard: Callable[[UUID], bool] | None = None,
+) -> AlertAccepted | AlertDeduplicated:
+    """Deduplicate, create the incident, audit it and start the workflow (shared with the demo route)."""
     incident_id = uuid4()
     acquired = await services.dedup.acquire(payload.service_name, payload.error_code, incident_id)
     if isinstance(acquired, Duplicate):
+        _check_duplicate_allowed(duplicate_guard, acquired.incident_id)
         await _record_duplicate(services, acquired.incident_id, payload)
         response.status_code = 200
         return AlertDeduplicated(incident_id=acquired.incident_id)
@@ -211,6 +233,7 @@ async def receive_alert(
             except ActiveFingerprintError as exc:
                 # Lock had expired but the incident is still active: treat as duplicate.
                 await release()
+                _check_duplicate_allowed(duplicate_guard, exc.incident_id)
                 await _record_duplicate(services, exc.incident_id, payload)
                 response.status_code = 200
                 return AlertDeduplicated(incident_id=exc.incident_id)
@@ -380,5 +403,63 @@ async def africastalking_sms(request: Request, background: BackgroundTasks, serv
                 await services.seen_ids.forget(message_id)
             except Exception:
                 logger.warning("could not release message id claim")
+        raise
+    return SmsAck(status="ok")
+
+
+# ---------------------------------------------------------------------------
+# POST /webhooks/telegram
+# ---------------------------------------------------------------------------
+TELEGRAM_SECRET_HEADER: Final[str] = "X-Telegram-Bot-Api-Secret-Token"
+EVENT_TELEGRAM_REJECTED: Final[str] = "unauthorized_telegram_sender"
+
+
+@router.post("/webhooks/telegram", response_model=SmsAck, response_model_exclude_none=True)
+async def telegram_update(request: Request, background: BackgroundTasks, services: Services) -> SmsAck:
+    """Telegram Bot API webhook. 404 unless the Telegram channel is configured.
+
+    Order: shared secret header (fail closed), JSON body, then ``TelegramClient.classify_update``:
+    only a private message from the allowed user in the allowed chat is a reply. Group chats and
+    other chatter get an empty 200 with no trace; other private senders are audited (masked id).
+    Update ids are claimed once, so a redelivery changes nothing.
+    """
+    telegram = services.telegram
+    if telegram is None:
+        raise HTTPException(status_code=404, detail="not found")
+    raw = await request.body()
+    if len(raw) > MAX_SMS_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="payload too large")
+    supplied = request.headers.get(TELEGRAM_SECRET_HEADER, "")
+    reason = secret_violation(services.telegram_webhook_secret, (supplied,) if supplied else ())
+    if reason is not None:
+        await _reject_sms(request, services, reason, None)
+    try:
+        update: object = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid JSON") from None
+    verdict = telegram.classify_update(update)
+    if verdict.kind == "ignore":
+        return SmsAck()
+    if verdict.kind == "reject":
+        try:
+            await services.audit.append_event(
+                SYSTEM_INCIDENT_ID,
+                AuditEvent.SECURITY_VIOLATION,
+                {"reason": EVENT_TELEGRAM_REJECTED, "sender": verdict.sender, "path": request.url.path},
+            )
+        except Exception:
+            logger.exception("could not audit telegram rejection")
+        return SmsAck()  # 200: Telegram must not keep redelivering
+    claim_id = f"tg:{verdict.update_id}" if verdict.update_id is not None else None
+    if claim_id is not None and not await services.seen_ids.claim(claim_id):
+        return SmsAck()
+    try:
+        await handle_reply(services, background, verdict.text, sender="telegram")
+    except Exception as exc:
+        if claim_id is not None and dependency_kind(exc) is not None:
+            try:
+                await services.seen_ids.forget(claim_id)
+            except Exception:
+                logger.warning("could not release update id claim")
         raise
     return SmsAck(status="ok")

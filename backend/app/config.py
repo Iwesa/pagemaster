@@ -47,8 +47,17 @@ Variables read by ``Settings.from_env``:
                         limit incidents are still triaged and one summary page per minute is sent.
   ``PAGE_FAILURE_READY_THRESHOLD`` consecutive failed pages at which ``/readyz`` reports the pager
                         check as failing (default 3, minimum 1; bad values fall back to 3).
-  ``DEMO_MODE``         default false; with ``DRY_RUN=true`` it enables the session-scoped Tamper
-                        routes of the Evidence Panel (``/api/demo/incidents/{id}/tamper``).
+  ``DEMO_MODE``         default false; needs ``DRY_RUN=true`` and refuses to start while a live messaging
+                        credential is set (``AFRICASTALKING_USERNAME``/``_API_KEY``, ``TELEGRAM_BOT_TOKEN``).
+                        Isolates demo incidents per HTTP-only session cookie, enables Tamper and
+                        ``POST /api/demo/reset``, and sweeps idle sessions.
+  ``DEMO_SESSION_TTL_SECONDS`` idle time before a demo session and its incidents are swept (1800, minimum 60).
+  ``DEMO_SWEEP_INTERVAL_SECONDS`` how often the sweep runs (60, minimum 5).
+  ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_ALLOWED_CHAT_ID`` / ``TELEGRAM_ALLOWED_USER_ID`` /
+  ``TELEGRAM_WEBHOOK_SECRET`` Telegram channel. A bot token selects Telegram instead of Africa's
+                        Talking; both ids must be positive integers (private chat, not a group).
+                        The webhook arrives at ``POST /webhooks/telegram`` with header
+                        ``X-Telegram-Bot-Api-Secret-Token``.
   ``DRY_RUN``           default true; registers ``/api/demo/*`` (simulated replies, outbox). When false the
                         app refuses to start unless ``ALERT_WEBHOOK_SECRET``, ``API_READ_SECRET``, the
                         Africa's Talking username, API key and webhook secret, and ``ONCALL_PHONE_NUMBER``
@@ -73,6 +82,7 @@ from backend.app.services.africastalking_client import AfricasTalkingSettings, c
 from backend.app.services.incident_store import DEFAULT_TOKEN_COOLDOWN_SECONDS
 from backend.app.services.page_rate import DEFAULT_PAGE_RATE_PER_MINUTE
 from backend.app.services.sms_common import mask_phone
+from backend.app.services.telegram_client import TelegramSettings, mask_id
 
 # Historical logger name: tests and operators filter parse warnings on ``pagemaster.main``.
 logger = logging.getLogger("pagemaster.main")
@@ -138,6 +148,7 @@ class Settings(BaseModel):
     openai_api_key: str = ""
     redis_url: str = "redis://localhost:6379/0"
     africastalking: AfricasTalkingSettings = AfricasTalkingSettings()
+    telegram: TelegramSettings = TelegramSettings()
     public_base_url: str | None = None  # unused by SMS auth; kept for compatibility
     alert_webhook_secret: str = ""  # optional; when set, POST /webhooks/alerts needs a Bearer token
     api_read_secret: SecretStr = SecretStr("")  # required when dry_run is false (read APIs)
@@ -156,44 +167,95 @@ class Settings(BaseModel):
     page_failure_ready_threshold: int = Field(default=DEFAULT_PAGE_FAILURE_READY_THRESHOLD, ge=1)
     allow_query_secret: bool = False  # legacy opt-in for ?secret= on the SMS webhook
     dry_run: bool = True  # enables the demo routes; safe default, same as AfricasTalkingSettings
-    demo_mode: bool = False  # enables the demo-only Tamper routes (needs dry_run)
+    demo_mode: bool = False  # demo-only routes: session isolation, Tamper, reset (needs dry_run)
+    demo_session_ttl_seconds: int = Field(default=1800, ge=60)  # idle time before a demo session is swept
+    demo_sweep_interval_seconds: float = Field(default=60.0, ge=5.0)  # how often the sweep runs
+
+    def live_credential_names(self) -> list[str]:
+        """Names of live messaging credentials that are set (never their values)."""
+        at = self.africastalking
+        return [
+            name
+            for name, value in (
+                ("AFRICASTALKING_USERNAME", at.username),
+                ("AFRICASTALKING_API_KEY", at.api_key.get_secret_value()),
+                ("TELEGRAM_BOT_TOKEN", self.telegram.bot_token.get_secret_value()),
+            )
+            if value.strip()
+        ]
+
+    @property
+    def channel(self) -> str:
+        """``telegram`` when a bot token is configured, else ``africastalking``."""
+        return "telegram" if self.telegram.enabled else "africastalking"
 
     def validate_for_runtime(self) -> None:
         """Refuse unsafe configuration (Req 11.1, 11.4). Raises ``ConfigError`` naming variables only.
-
-        Always: ``ONCALL_PHONE_NUMBER``, when set, must canonicalize as E.164. When ``dry_run`` is
-        false: the alert secret, the read secret and the full Africa's Talking channel are required.
-        All problems are collected into one error; values are never included.
+        ``DEMO_MODE=true`` fails fast when any live messaging credential is set (Africa's Talking
+        username or API key, Telegram bot token) or when ``DRY_RUN`` is false. Always:
+        ``ONCALL_PHONE_NUMBER``, when set, must canonicalize as E.164, and Telegram ids must be
+        positive integers. When ``dry_run`` is false: the alert secret, the read secret and one
+        complete channel (Africa's Talking, or Telegram when a bot token is set) are required, and
+        configuring both channels is refused. All problems are collected into one error; values are
+        never included.
         """
         at = self.africastalking
+        tg = self.telegram
+        if self.demo_mode:
+            live = self.live_credential_names()
+            if live:
+                raise ConfigError(
+                    "DEMO_MODE=true refuses live messaging credentials; unset: " + ", ".join(live)
+                )
+            if not self.dry_run:
+                raise ConfigError("DEMO_MODE=true requires DRY_RUN=true")
         missing: list[str] = []
         invalid: list[str] = []
+        bad_ids = tg.invalid()
         if not self.dry_run:
-            required = (
+            required: list[tuple[str, str]] = [
                 ("ALERT_WEBHOOK_SECRET", self.alert_webhook_secret),
                 ("API_READ_SECRET", self.api_read_secret.get_secret_value()),
-                ("AFRICASTALKING_USERNAME", at.username),
-                ("AFRICASTALKING_API_KEY", at.api_key.get_secret_value()),
-                ("AFRICASTALKING_WEBHOOK_SECRET", at.webhook_secret.get_secret_value()),
-                ("ONCALL_PHONE_NUMBER", at.to_number),
-            )
-            missing = [name for name, value in required if not value.strip()]
+            ]
+            if tg.enabled:
+                if at.username.strip() or at.api_key.get_secret_value().strip():
+                    raise ConfigError(
+                        "configure one live channel: unset AFRICASTALKING_USERNAME and "
+                        "AFRICASTALKING_API_KEY, or unset TELEGRAM_BOT_TOKEN"
+                    )
+                missing = [n for n in tg.missing() if n != "TELEGRAM_BOT_TOKEN"]
+            else:
+                required += [
+                    ("AFRICASTALKING_USERNAME", at.username),
+                    ("AFRICASTALKING_API_KEY", at.api_key.get_secret_value()),
+                    ("AFRICASTALKING_WEBHOOK_SECRET", at.webhook_secret.get_secret_value()),
+                    ("ONCALL_PHONE_NUMBER", at.to_number),
+                ]
+            missing = [name for name, value in required if not value.strip()] + missing
         if at.to_number.strip() and canonicalize_e164(at.to_number.strip()) is None:
             invalid.append("ONCALL_PHONE_NUMBER")
-        if missing or invalid:
+        if missing or invalid or bad_ids:
             parts: list[str] = []
             if missing:
                 parts.append("missing: " + ", ".join(missing))
             if invalid:
                 parts.append("invalid (expected E.164 such as +254700123456): " + ", ".join(invalid))
+            if bad_ids:
+                parts.append("invalid (expected a positive integer; group chats are not supported): " + ", ".join(bad_ids))
             raise ConfigError("invalid configuration; " + "; ".join(parts))
 
     def startup_line(self) -> str:
         """The single startup INFO line: channel, dry-run flag and masked authorized sender."""
+        if self.telegram.enabled:
+            user = self.telegram.user_id
+            masked = mask_id(user) if user is not None else "unset"
+            return (
+                f"pagemaster starting: sms_channel=telegram dry_run={str(self.dry_run).lower()} "
+                f"authorized_sender={masked}"
+            )
         sender = canonicalize_e164(self.africastalking.to_number.strip())
         masked = mask_phone(sender) if sender else "unset"
         return f"pagemaster starting: sms_channel=africastalking dry_run={str(self.dry_run).lower()} authorized_sender={masked}"
-
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         source = os.environ if env is None else env
@@ -207,6 +269,7 @@ class Settings(BaseModel):
             openai_api_key=source.get("OPENAI_API_KEY", "").strip(),
             redis_url=source.get("REDIS_URL", "redis://localhost:6379/0"),
             africastalking=AfricasTalkingSettings.from_env(source),
+            telegram=TelegramSettings.from_env(source),
             public_base_url=source.get("PUBLIC_BASE_URL") or None,
             alert_webhook_secret=source.get("ALERT_WEBHOOK_SECRET", "").strip(),
             api_read_secret=SecretStr(source.get("API_READ_SECRET", "").strip()),
@@ -263,4 +326,10 @@ class Settings(BaseModel):
             in _QUERY_SECRET_TRUE_VALUES,
             dry_run=source.get("DRY_RUN", "true").strip().lower() in (_TRUE_VALUES | {""}),
             demo_mode=source.get("DEMO_MODE", "false").strip().lower() in _TRUE_VALUES,
+            demo_session_ttl_seconds=_parse_min_seconds(
+                "DEMO_SESSION_TTL_SECONDS", source.get("DEMO_SESSION_TTL_SECONDS"), 1800, 60
+            ),
+            demo_sweep_interval_seconds=float(
+                _parse_min_seconds("DEMO_SWEEP_INTERVAL_SECONDS", source.get("DEMO_SWEEP_INTERVAL_SECONDS"), 60, 5)
+            ),
         )

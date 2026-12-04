@@ -54,6 +54,9 @@ async def require_read_access(request: Request, services: Services) -> None:
     Constant-time comparison on bytes; an unset secret rejects everything. A failure is audited on
     the system incident with a reason only (never the supplied or configured key).
     """
+    if services.demo_mode:
+        # DEMO_MODE isolates incidents per session cookie; the global lists would leak other visitors'.
+        raise HTTPException(status_code=404, detail="not found")
     if bool(getattr(request.app.state, "dry_run", False)):
         return
     secret = services.api_read_secret.get_secret_value()

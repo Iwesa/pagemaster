@@ -20,6 +20,7 @@ from backend.app.agents.ports import SmsPort
 from backend.app.api.workflow import resume_triage
 from backend.app.config import DEFAULT_DEDUP_AUDIT_SAMPLE, DEFAULT_MAX_ALERT_BODY_BYTES
 from backend.app.services.dedup import DedupStore
+from backend.app.services.demo_sessions import DemoSessions
 from backend.app.services.health_state import HealthState
 from backend.app.services.hint_limiter import HintLimiter, HintRateLimiter
 from backend.app.services.incident_store import (
@@ -37,6 +38,7 @@ from backend.app.services.readiness import (
     ReaperHeartbeat,
 )
 from backend.app.services.seen_ids import InMemorySeenIdStore, SeenIdStore
+from backend.app.services.telegram_client import TelegramClient
 
 __all__ = [
     "DEFAULT_DEDUP_AUDIT_SAMPLE",
@@ -124,6 +126,12 @@ class AppServices:
     raw_logs: Callable[[str], Awaitable[Sequence[str]]] | None = None
     #: How the latest page summary for a service was produced: model (``AI``) or deterministic (``RULE``).
     summary_source: Callable[[str], Literal["AI", "RULE"]] = _rule_source
+    #: Which browser owns which demo incident (``DEMO_MODE=true``; see ``services/demo_sessions.py``).
+    demo_sessions: DemoSessions = field(default_factory=DemoSessions)
+    #: Live channel. ``telegram`` selects the Telegram client as ``sms`` and enables ``/webhooks/telegram``.
+    channel: Literal["africastalking", "telegram"] = "africastalking"
+    telegram: TelegramClient | None = None
+    telegram_webhook_secret: str = ""
 
     @property
     def lifecycle(self) -> Lifecycle:

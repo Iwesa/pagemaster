@@ -165,6 +165,10 @@ pytest backend/tests -v
 
 `.github/workflows/ci.yml` runs `mypy --strict backend/app` and `pytest backend/tests -q` against Postgres and Redis service containers, then builds `backend/Dockerfile`, starts the compose stack and runs `scripts/smoke_compose.sh` (alert, page in the dry-run outbox, reply through `/api/demo/reply`, `RESOLVED`). Run the smoke test locally against a started stack with `sh scripts/smoke_compose.sh` (`BASE_URL` and `ALERT_WEBHOOK_SECRET` are honoured).
 
+## Deploying and live demos
+* `docs/DEPLOY.md`: run the full compose stack as a public, no-credentials demo on a free or low-cost Docker host (`DEMO_MODE=true`: per-browser session cookie, Reset demo, 30-minute sweep, provider calls blocked).
+* `docs/LIVE_DEMO.md`: a live demo over Telegram (`scripts/telegram_setup.py` prints your `chat_id` and `user_id`; replies are accepted only from that private chat and user).
+
 ## Status
 
 The in-memory paths are tested. The Postgres checkpointer, Redis adapter, live Africa's Talking sending and the Docker image have not been exercised end to end.

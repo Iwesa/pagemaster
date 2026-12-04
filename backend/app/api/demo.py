@@ -1,50 +1,183 @@
-"""DRY_RUN-only demo routes: simulated SMS replies, dry-run outbox and telemetry reseed.
+"""DRY_RUN-only demo routes: simulated SMS replies, dry-run outbox, reseed, Evidence Panel and sessions.
 
 The router is included only when ``DRY_RUN=true``; each handler also 404s unless the SMS
 adapter is in dry-run mode, so live mode never exposes demo features.
+
+``DEMO_MODE=true`` adds per-visitor isolation. The first alert a browser fires hands out an HTTP-only
+cookie (``pm_demo``, path ``/api/demo``); reads never create sessions. The registry in ``services/demo_sessions.py`` maps it to the
+incidents that browser created. Lists, the outbox, replies and evidence only see the caller's own
+incidents, ``POST /api/demo/reset`` clears them, and a periodic sweep (``run_demo_sweep``) clears
+sessions that were idle for the TTL (30 minutes by default).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from datetime import datetime
 from collections.abc import Collection, Sequence
+from datetime import datetime
 from typing import Annotated, Final, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.app.api.app_services import AppServices, Services
-from backend.app.api.incidents import _redact
+from backend.app.api.incidents import IncidentView, _redact
 from backend.app.api.replies import handle_reply
+from backend.app.api.webhooks import AlertAccepted, AlertDeduplicated, AlertPayload, accept_alert
+from backend.app.api.workflow import fail_incident
 from backend.app.services.africastalking_client import AfricasTalkingSmsAdapter
-from backend.app.services.guardrails import PAGER_MAX_CHARS, AuditRecord, gsm7_septets, sanitize_pager_text, verify_chain
-from backend.app.services.incident_store import SYSTEM_INCIDENT_ID, IncidentStatus
+from backend.app.services.demo_sessions import DemoCapacityError
+from backend.app.services.guardrails import (
+    PAGER_MAX_CHARS,
+    AuditRecord,
+    gsm7_septets,
+    sanitize_pager_text,
+    verify_chain,
+)
+from backend.app.services.incident_store import ACTIVE_STATUSES, SYSTEM_INCIDENT_ID, IncidentRecord, IncidentStatus
 from backend.app.services.sms_common import OutboxMessage
 
 __all__ = [
+    "SESSION_COOKIE",
     "DemoOutboxMessage",
-    "EvidenceView",
-    "TamperResult",
-    "apply_tamper",
-    "demo_evidence",
-    "demo_restore",
-    "demo_tamper",
-    "derive_gates",
-    "redact_log_line",
     "DemoReply",
     "DemoReseedResult",
+    "EvidenceView",
+    "ResetResult",
+    "TamperResult",
+    "apply_tamper",
+    "demo_alert",
+    "demo_evidence",
+    "demo_incidents",
     "demo_outbox",
     "demo_reply",
     "demo_reseed",
+    "demo_reset",
+    "demo_restore",
     "demo_router",
+    "demo_tamper",
+    "derive_gates",
+    "redact_log_line",
+    "run_demo_sweep",
+    "sweep_demo_sessions",
 ]
 
 logger = logging.getLogger("pagemaster.api")
 
 demo_router = APIRouter(prefix="/api/demo")
+
+SESSION_COOKIE: Final[str] = "pm_demo"
+SESSION_COOKIE_PATH: Final[str] = "/api/demo"
+FULL_RETRY_AFTER_SECONDS: Final[int] = 60
+
+
+# --- Sessions ------------------------------------------------------------------------------------
+
+
+def _https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "") == "https"
+
+
+def _existing_session(request: Request, services: AppServices) -> str | None:
+    sid = request.cookies.get(SESSION_COOKIE)
+    return sid if sid is not None and services.demo_sessions.get(sid) is not None else None
+
+
+async def demo_session(request: Request, services: Services) -> str | None:
+    """The caller's live session id under ``DEMO_MODE``, else ``None``. Never creates a session.
+
+    Reads without a cookie therefore cost nothing and cannot fill the registry.
+    """
+    return _existing_session(request, services) if services.demo_mode else None
+
+
+async def demo_session_new(request: Request, response: Response, services: Services) -> str | None:
+    """Like ``demo_session`` but creates the session and its cookie when there is none yet.
+
+    Only the route that starts incidents uses it.
+    """
+    if not services.demo_mode:
+        return None
+    existing = _existing_session(request, services)
+    if existing is not None:
+        return existing
+    registry = services.demo_sessions
+    try:
+        created = registry.create()
+    except DemoCapacityError:
+        raise HTTPException(
+            status_code=503,
+            detail="demo is full, try again soon",
+            headers={"Retry-After": str(FULL_RETRY_AFTER_SECONDS)},
+        ) from None
+    response.set_cookie(
+        SESSION_COOKIE,
+        created,
+        httponly=True,
+        samesite="lax",
+        secure=_https(request),
+        path=SESSION_COOKIE_PATH,
+    )
+    return created
+
+
+Session = Annotated[str | None, Depends(demo_session)]
+NewSession = Annotated[str | None, Depends(demo_session_new)]
+
+
+def _visible(services: AppServices, sid: str | None, incident_id: UUID) -> bool:
+    """Whether the caller may see ``incident_id``. Without ``DEMO_MODE`` everything is visible."""
+    return not services.demo_mode or (sid is not None and services.demo_sessions.owns(sid, incident_id))
+
+
+def _require_visible(services: AppServices, sid: str | None, incident_id: UUID) -> None:
+    if not _visible(services, sid, incident_id):
+        raise HTTPException(status_code=404, detail="incident not found")
+
+
+async def _end_incidents(services: AppServices, incident_ids: Sequence[UUID], reason: str) -> int:
+    """Fail the still-active incidents among ``incident_ids`` (this frees their dedup fingerprint)."""
+    ended = 0
+    for incident_id in incident_ids:
+        try:
+            incident = await services.incidents.get(incident_id)
+            if incident is not None and incident.state in ACTIVE_STATUSES:
+                await fail_incident(services, incident, reason, None)
+                ended += 1
+        except Exception:
+            logger.exception("could not end demo incident %s", incident_id)
+    return ended
+
+
+async def sweep_demo_sessions(services: AppServices) -> int:
+    """Drop every session idle for the TTL and fail its active incidents. Returns sessions removed."""
+    registry = services.demo_sessions
+    removed = 0
+    for sid in registry.expired():
+        session = registry.pop(sid)
+        if session is None:
+            continue
+        await _end_incidents(services, list(session.incidents), "demo_session_expired")
+        removed += 1
+    if removed:
+        logger.info("demo sweep removed %d idle sessions", removed)
+    return removed
+
+
+async def run_demo_sweep(services: AppServices, interval_seconds: float) -> None:
+    """Background loop for ``DEMO_MODE``: sweep idle sessions every ``interval_seconds`` forever."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await sweep_demo_sessions(services)
+        except Exception:
+            logger.exception("demo sweep failed")
+
+
+# --- Models --------------------------------------------------------------------------------------
 
 
 class DemoReply(BaseModel):
@@ -78,8 +211,74 @@ def _dry_run_adapter(services: AppServices) -> AfricasTalkingSmsAdapter:
     return sms
 
 
+def _require_demo_mode(services: AppServices) -> None:
+    _dry_run_adapter(services)
+    if not services.demo_mode:
+        raise HTTPException(status_code=404, detail="not found")
+
+
+# --- Alerts, incidents, replies, outbox ----------------------------------------------------------
+
+
+@demo_router.post(
+    "/alert",
+    status_code=202,
+    response_model=AlertAccepted | AlertDeduplicated,
+    responses={200: {"model": AlertDeduplicated}, 409: {"description": "alert busy in another session"}},
+)
+async def demo_alert(
+    payload: AlertPayload,
+    background: BackgroundTasks,
+    response: Response,
+    services: Services,
+    sid: NewSession,
+) -> AlertAccepted | AlertDeduplicated:
+    """Fire a simulated alert. Under ``DEMO_MODE`` the incident is owned by the caller's session.
+
+    The same alert (service and error code) can only run once at a time. If another session holds
+    it, the answer is ``409``; a repeat from the owner is deduplicated as usual.
+    """
+    _dry_run_adapter(services)
+    if sid is None:
+        return await accept_alert(services, background, response, payload)
+    registry = services.demo_sessions
+    if registry.at_capacity(sid):
+        raise HTTPException(status_code=429, detail="too many incidents in this demo session; reset it")
+    result = await accept_alert(
+        services,
+        background,
+        response,
+        payload,
+        duplicate_guard=lambda holder: registry.owns(sid, holder),
+    )
+    if isinstance(result, AlertAccepted):
+        registry.claim(sid, result.incident_id)
+    return result
+
+
+def _incident_view(r: IncidentRecord) -> IncidentView:
+    return IncidentView(
+        incident_id=r.incident_id,
+        service_name=r.service_name,
+        error_code=r.error_code,
+        state=r.state,
+        created_at=r.created_at.isoformat(),
+        updated_at=r.updated_at.isoformat(),
+    )
+
+
+@demo_router.get("/incidents", response_model=list[IncidentView])
+async def demo_incidents(services: Services, sid: Session) -> list[IncidentView]:
+    """The caller's incidents, newest first (all incidents without ``DEMO_MODE``)."""
+    _dry_run_adapter(services)
+    rows = [r for r in await services.incidents.list_recent() if r.incident_id != SYSTEM_INCIDENT_ID]
+    return [_incident_view(r) for r in rows if _visible(services, sid, r.incident_id)]
+
+
 @demo_router.post("/reply", status_code=202)
-async def demo_reply(payload: DemoReply, background: BackgroundTasks, services: Services) -> dict[str, str]:
+async def demo_reply(
+    payload: DemoReply, background: BackgroundTasks, services: Services, sid: Session
+) -> dict[str, str]:
     """Simulate an SMS reply without an SMS gateway. Same parse/resume path as the webhook."""
     _dry_run_adapter(services)
     token = payload.token
@@ -87,7 +286,13 @@ async def demo_reply(payload: DemoReply, background: BackgroundTasks, services: 
         incident = await services.incidents.get(payload.incident_id)
         if incident is None or incident.incident_id == SYSTEM_INCIDENT_ID:
             raise HTTPException(status_code=404, detail="incident not found")
+        _require_visible(services, sid, incident.incident_id)
         token = incident.token
+    elif services.demo_mode:
+        active = await services.incidents.get_active_by_token(token or "")
+        if active is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        _require_visible(services, sid, active.incident_id)
     await handle_reply(services, background, f"{token}-{payload.choice}")
     return {"status": "accepted"}
 
@@ -109,16 +314,18 @@ async def _outbox_incident_ids(services: AppServices, messages: list[OutboxMessa
 
 
 @demo_router.get("/outbox", response_model=list[DemoOutboxMessage])
-async def demo_outbox(services: Services, limit: int = 20) -> list[DemoOutboxMessage]:
-    """Latest dry-run pager messages, newest first."""
+async def demo_outbox(services: Services, sid: Session, limit: int = 20) -> list[DemoOutboxMessage]:
+    """Latest dry-run pager messages, newest first (only the caller's under ``DEMO_MODE``)."""
     sms = _dry_run_adapter(services)
     capped = max(1, min(limit, 100))
-    messages = list(reversed(sms.outbox[-capped:]))
-    ids = await _outbox_incident_ids(services, messages)
-    return [
-        DemoOutboxMessage(text=m.text, sent_at=m.sent_at.isoformat(), incident_id=i)
-        for m, i in zip(messages, ids, strict=True)
-    ]
+    newest_first = list(reversed(sms.outbox)) if services.demo_mode else list(reversed(sms.outbox[-capped:]))
+    ids = await _outbox_incident_ids(services, newest_first)
+    pairs = [
+        (m, i)
+        for m, i in zip(newest_first, ids, strict=True)
+        if not services.demo_mode or (i is not None and _visible(services, sid, i))
+    ][:capped]
+    return [DemoOutboxMessage(text=m.text, sent_at=m.sent_at.isoformat(), incident_id=i) for m, i in pairs]
 
 
 class DemoReseedResult(BaseModel):
@@ -140,20 +347,39 @@ async def demo_reseed(services: Services) -> DemoReseedResult:
     return DemoReseedResult(rows_refreshed=rows)
 
 
+class ResetResult(BaseModel):
+    status: Literal["reset"] = "reset"
+    #: Incidents that left this session's view.
+    cleared: int
+    #: Of those, how many were still active and were ended.
+    ended: int
+
+
+@demo_router.post("/reset", response_model=ResetResult)
+async def demo_reset(services: Services, sid: Session) -> ResetResult:
+    """DEMO_MODE only: forget this session's incidents and Tamper overlay and end any still active.
+
+    Other sessions are untouched. Audit rows are append-only and stay in the database; they just
+    stop being reachable from this browser.
+    """
+    _require_demo_mode(services)
+    if sid is None:  # nothing was ever started from this browser
+        return ResetResult(cleared=0, ended=0)
+    ids = services.demo_sessions.clear_incidents(sid)
+    ended = await _end_incidents(services, ids, "demo_reset")
+    return ResetResult(cleared=len(ids), ended=ended)
+
+
 # --- Evidence Panel ------------------------------------------------------------------------------
 # Read-only evidence for one incident plus a session-scoped tamper overlay. Nothing here writes to
 # the audit store: a tamper only changes the copy of the records that this session verifies.
 
-SESSION_HEADER_PATTERN: Final[str] = r"^[A-Za-z0-9-]{8,64}$"
-MAX_TAMPER_SESSIONS: Final[int] = 1000
 MAX_EVIDENCE_LOG_LINES: Final[int] = 5
 MAX_EVIDENCE_LOG_CHARS: Final[int] = 160
 EVENT_TRIPWIRE_PASSED: Final[str] = "TRIPWIRE_PASSED"
 EVENT_REMEDIATION_EXECUTED: Final[str] = "REMEDIATION_EXECUTED"
 EVENT_INCIDENT_RESOLVED: Final[str] = "INCIDENT_RESOLVED"
 TAMPER_KEY: Final[str] = "tampered"
-
-SessionId = Annotated[str | None, Header(alias="X-Demo-Session", pattern=SESSION_HEADER_PATTERN)]
 
 
 class EvidenceEvent(BaseModel):
@@ -229,20 +455,6 @@ def redact_log_line(line: str) -> str:
     return sanitize_pager_text(line, neutralize_codes=False)[:MAX_EVIDENCE_LOG_CHARS]
 
 
-def _tamper_map(request: Request) -> dict[str, dict[UUID, int]]:
-    existing: dict[str, dict[UUID, int]] | None = getattr(request.app.state, "demo_tamper", None)
-    if existing is None:
-        existing = {}
-        request.app.state.demo_tamper = existing
-    return existing
-
-
-def _require_demo_mode(services: AppServices) -> None:
-    _dry_run_adapter(services)
-    if not services.demo_mode:
-        raise HTTPException(status_code=404, detail="not found")
-
-
 async def _known_incident(services: AppServices, incident_id: UUID) -> tuple[str, str, IncidentStatus, datetime]:
     incident = await services.incidents.get(incident_id) if incident_id != SYSTEM_INCIDENT_ID else None
     if incident is None:
@@ -251,14 +463,14 @@ async def _known_incident(services: AppServices, incident_id: UUID) -> tuple[str
 
 
 @demo_router.get("/incidents/{incident_id}/evidence", response_model=EvidenceView)
-async def demo_evidence(
-    incident_id: UUID, request: Request, services: Services, x_demo_session: SessionId = None
-) -> EvidenceView:
+async def demo_evidence(incident_id: UUID, services: Services, sid: Session) -> EvidenceView:
     """Audit events, resolution gates, chain status, page and redacted raw logs for one incident."""
     sms = _dry_run_adapter(services)
+    _require_visible(services, sid, incident_id)
     service_name, token, state, created_at = await _known_incident(services, incident_id)
     records = await services.audit.records(incident_id)
-    tampered_seq = _tamper_map(request).get(x_demo_session or "", {}).get(incident_id)
+    session = services.demo_sessions.get(sid) if sid is not None else None
+    tampered_seq = session.tampered.get(incident_id) if session is not None else None
     shown = apply_tamper(records, tampered_seq) if tampered_seq is not None else list(records)
     check = verify_chain(shown)
     events = [
@@ -301,32 +513,27 @@ async def demo_evidence(
 
 
 @demo_router.post("/incidents/{incident_id}/tamper", response_model=TamperResult)
-async def demo_tamper(
-    incident_id: UUID, request: Request, services: Services, x_demo_session: SessionId = None
-) -> TamperResult:
+async def demo_tamper(incident_id: UUID, services: Services, sid: Session) -> TamperResult:
     """DEMO_MODE only: alter one audit row in this session's view so the chain no longer verifies."""
     _require_demo_mode(services)
-    if x_demo_session is None:
-        raise HTTPException(status_code=422, detail="X-Demo-Session header required")
+    _require_visible(services, sid, incident_id)
+    session = services.demo_sessions.get(sid)
+    if session is None:
+        raise HTTPException(status_code=404, detail="no demo session")
     await _known_incident(services, incident_id)
     records = await services.audit.records(incident_id)
     if not records:
         raise HTTPException(status_code=404, detail="no audit rows")
-    sessions = _tamper_map(request)
-    if x_demo_session not in sessions and len(sessions) >= MAX_TAMPER_SESSIONS:
-        sessions.pop(next(iter(sessions)))
     seq = records[len(records) // 2].seq
-    sessions.setdefault(x_demo_session, {})[incident_id] = seq
+    session.tampered[incident_id] = seq
     return TamperResult(status="tampered", seq=seq)
 
 
 @demo_router.delete("/incidents/{incident_id}/tamper", response_model=TamperResult)
-async def demo_restore(
-    incident_id: UUID, request: Request, services: Services, x_demo_session: SessionId = None
-) -> TamperResult:
+async def demo_restore(incident_id: UUID, services: Services, sid: Session) -> TamperResult:
     """DEMO_MODE only: undo this session's tamper for the incident."""
     _require_demo_mode(services)
-    if x_demo_session is None:
-        raise HTTPException(status_code=422, detail="X-Demo-Session header required")
-    _tamper_map(request).get(x_demo_session, {}).pop(incident_id, None)
+    session = services.demo_sessions.get(sid)
+    if session is not None:
+        session.tampered.pop(incident_id, None)
     return TamperResult(status="restored")

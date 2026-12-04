@@ -25,6 +25,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.app.api.demo import run_demo_sweep
 from backend.app.api.routes import AppServices, demo_router, router
 from backend.app.config import (
     DEFAULT_INFLIGHT_STALE_SECONDS,
@@ -151,12 +152,19 @@ def create_app(
                 logger.exception("startup reconciliation failed")
             app.state.services.reaper.configure(cfg.reaper_interval_seconds)
             reaper = asyncio.create_task(lifecycle.run_reaper(cfg.reaper_interval_seconds), name="approval-reaper")
+            sweeper: asyncio.Task[None] | None = None
+            if app.state.services.demo_mode:  # idle demo sessions and their incidents are swept
+                sweeper = asyncio.create_task(
+                    run_demo_sweep(app.state.services, cfg.demo_sweep_interval_seconds), name="demo-sweep"
+                )
             try:
                 yield
             finally:
-                reaper.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await reaper
+                for task in (reaper, sweeper):
+                    if task is not None:
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
 
     app = FastAPI(title="Pagemaster", lifespan=lifespan)
     app.state.dry_run = cfg.dry_run

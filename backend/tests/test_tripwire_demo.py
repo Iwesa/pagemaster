@@ -113,7 +113,7 @@ def test_tripwire_logic_is_untouched() -> None:
 
 @pytest.fixture()
 def client() -> Iterator[TestClient]:
-    settings_ = Settings(use_in_memory=True, africastalking=_at_settings(), demo_mode=True)
+    settings_ = Settings(use_in_memory=True, africastalking=_at_settings())
     services = build_in_memory_services(settings_)
     with TestClient(create_app(services, settings_.model_copy(update={"frontend_dir": None}))) as c:
         yield c

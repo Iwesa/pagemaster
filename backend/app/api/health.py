@@ -65,4 +65,8 @@ async def readyz(request: Request, response: Response) -> ReadinessReport:
         response.status_code = 503
     if services.alert_webhook_secret.strip():
         report = report.model_copy(update={"secret_required": True})
+    if services.demo_mode:
+        report = report.model_copy(update={"demo_mode": True})
+    if services.channel != report.channel:
+        report = report.model_copy(update={"channel": services.channel})
     return report

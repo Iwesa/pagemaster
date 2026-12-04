@@ -122,6 +122,10 @@
   <div class="label" id="alertsLabel">SIMULATE ALERT</div>
   <div class="buttons alerts" id="alerts" role="group" aria-labelledby="alertsLabel"></div>
 
+  <div class="buttons" id="resetRow" hidden>
+    <button id="reset" type="button" title="Forget your incidents and start clean. Other visitors are not affected.">Reset demo</button>
+  </div>
+
   <div class="label" id="replyLabel">REPLY TO SELECTED PAGE</div>
   <div class="buttons reply" role="group" aria-labelledby="replyLabel">
     <button id="r1" type="button" disabled>-1</button>
@@ -205,7 +209,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var conn = $("conn"), clock = $("clock"), msg = $("msg"), count = $("count"), list = $("list");
   var r1 = $("r1"), r2 = $("r2"), nextBtn = $("next"), pageEl = $("page"), secretEl = $("secret");
-  var bannerEl = $("banner"), readKeyEl = $("readkey"), secretField = $("secretField");
+  var bannerEl = $("banner"), readKeyEl = $("readkey"), secretField = $("secretField"), resetRow = $("resetRow");
   var awaiting = [];          // AWAITING_APPROVAL incidents, as returned by the API
   var selectedId = null;      // incident_id; stays stable across polls while still awaiting
   var lastOutbox = [];
@@ -214,7 +218,7 @@
   var demoEnabled = true;
   var seenConfirms = null;    // null until the first outbox is loaded (old confirmations never replay)
   var holdText = null, holdUntil = 0, holdTimer = null;
-  var sessionId = makeSessionId();
+  var demoScoped = false;     // /readyz demo_mode: incidents and alerts use the per-session /api/demo routes
   var evidenceOpen = !(window.matchMedia && window.matchMedia("(max-width: 899px)").matches);
 
   function setText(el, text) { el.textContent = text; }
@@ -236,13 +240,6 @@
     });
   }
   function setRich(el, text) { el.textContent = ""; appendRich(el, text); }
-  function makeSessionId() {
-    var bytes = new Uint8Array(16), hex = "";
-    if (window.crypto && window.crypto.getRandomValues) { window.crypto.getRandomValues(bytes); }
-    else { for (var i = 0; i < 16; i++) { bytes[i] = Math.floor(Math.random() * 256); } }
-    for (var j = 0; j < bytes.length; j++) { hex += (bytes[j] < 16 ? "0" : "") + bytes[j].toString(16); }
-    return "s-" + hex;
-  }
 
   // NO_ACTION: the page had no approved runbook, so a human must respond manually.
   var STATE_LABELS = { NO_ACTION: "NO ACTION" };
@@ -374,17 +371,23 @@
   }
   // Banner only while /readyz reports dry_run true; hidden otherwise or when unreachable. textContent only.
   // The alert-secret field shows only when /readyz reports secret_required: true.
+  // Also reads demo_mode: then every demo call is scoped to this browser by an HTTP-only cookie and
+  // the Reset demo button is shown. Returns a promise that always resolves.
   function pollBanner() {
-    fetch("/readyz").then(function (res) { return res.json(); }).then(function (body) {
+    return fetch("/readyz").then(function (res) { return res.json(); }).then(function (body) {
       var dry = body !== null && body.dry_run === true;
       setText(bannerEl, dry ? "DRY RUN - SIMULATED PAGES, NO REAL SMS" : "");
       bannerEl.hidden = !dry;
       var needSecret = body !== null && body.secret_required === true;
+      demoScoped = dry && body.demo_mode === true;
+      if (demoScoped) { needSecret = false; }   // demo alerts use /api/demo/alert, which needs no secret
       if (!needSecret) { secretEl.value = ""; }
       secretField.hidden = !needSecret;
+      resetRow.hidden = !demoScoped;
     }).catch(function () {
       setText(bannerEl, ""); bannerEl.hidden = true;
       secretEl.value = ""; secretField.hidden = true;
+      demoScoped = false; resetRow.hidden = true;
     });
   }
 
@@ -482,8 +485,7 @@
     evidenceId = evidenceTarget();
     if (evidenceId === null) { clearEvidence("NO INCIDENT SELECTED"); return; }
     var forId = evidenceId;
-    api("GET", "/api/demo/incidents/" + encodeURIComponent(forId) + "/evidence", undefined,
-        { "X-Demo-Session": sessionId }).then(function (ev) {
+    api("GET", "/api/demo/incidents/" + encodeURIComponent(forId) + "/evidence").then(function (ev) {
       if (forId === evidenceId && evidenceOpen) { renderEvidence(ev); }
     }).catch(function (e) {
       if (e && e.status === 404) { clearEvidence("EVIDENCE UNAVAILABLE"); }
@@ -498,18 +500,19 @@
   }
   function tamper(method) {
     if (evidenceId === null) { return; }
-    api(method, "/api/demo/incidents/" + encodeURIComponent(evidenceId) + "/tamper", undefined,
-        { "X-Demo-Session": sessionId }).then(pollEvidence).catch(function () { setText(conn, "SEND FAIL"); });
+    api(method, "/api/demo/incidents/" + encodeURIComponent(evidenceId) + "/tamper")
+      .then(pollEvidence).catch(function () { setText(conn, "SEND FAIL"); });
   }
 
   function poll() {
-    pollBanner();
-    var incidentsP = api("GET", "/api/incidents", undefined, readHeaders());
-    var outboxP = api("GET", "/api/demo/outbox?limit=100").catch(function (e) {
-      if (e.status === 404) { demoEnabled = false; return null; }
-      throw e;
-    });
-    Promise.all([incidentsP, outboxP]).then(function (res) {
+    pollBanner().then(function () {
+      var incidentsP = demoScoped ? api("GET", "/api/demo/incidents") : api("GET", "/api/incidents", undefined, readHeaders());
+      var outboxP = api("GET", "/api/demo/outbox?limit=100").catch(function (e) {
+        if (e.status === 404) { demoEnabled = false; return null; }
+        throw e;
+      });
+      return Promise.all([incidentsP, outboxP]);
+    }).then(function (res) {
       setText(conn, "LINK OK");
       renderIncidents(res[0]);
       lastOutbox = res[1] !== null ? res[1] : [];
@@ -521,12 +524,28 @@
     });
   }
 
+  var ALERT_ERRORS = { 401: "NEED SECRET", 409: "ALERT BUSY", 429: "RESET DEMO", 503: "DEMO FULL" };
   function trigger(alert) {
-    api("POST", "/webhooks/alerts", {
+    var path = demoScoped ? "/api/demo/alert" : "/webhooks/alerts";
+    api("POST", path, {
       service_name: alert.service_name,
       error_code: alert.error_code,
       summary: "Simulated alert from pager UI"
-    }, authHeaders()).then(poll).catch(function (e) { setText(conn, e.status === 401 ? "NEED SECRET" : "SEND FAIL"); });
+    }, demoScoped ? {} : authHeaders()).then(poll).catch(function (e) {
+      setText(conn, ALERT_ERRORS[e.status] || "SEND FAIL");
+    });
+  }
+
+  // Reset demo: forget this browser's incidents (other visitors are untouched), then start clean.
+  function resetDemo() {
+    api("POST", "/api/demo/reset").then(function () {
+      selectedId = null; awaiting = []; lastIncidents = []; lastOutbox = [];
+      holdText = null; holdUntil = 0; evidenceId = null;
+      renderIncidents([]);
+      renderPager();
+      clearEvidence("NO INCIDENT SELECTED");
+      poll();
+    }).catch(function () { setText(conn, "SEND FAIL"); });
   }
 
   function reply(choice) {
@@ -556,6 +575,7 @@
   r1.addEventListener("click", function () { reply(1); });
   r2.addEventListener("click", function () { reply(2); });
   evToggle.addEventListener("click", function () { setEvidenceOpen(!evidenceOpen); });
+  $("reset").addEventListener("click", resetDemo);
   $("tamper").addEventListener("click", function () { tamper("POST"); });
   $("restore").addEventListener("click", function () { tamper("DELETE"); });
 

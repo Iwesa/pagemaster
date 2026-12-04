@@ -21,12 +21,14 @@ from backend.app.api.app_services import AppServices
 from backend.app.config import Settings
 from backend.app.services.africastalking_client import AfricasTalkingSmsAdapter
 from backend.app.services.dedup import InMemoryDedupStore
+from backend.app.services.demo_sessions import DemoSessions
 from backend.app.services.incident_store import InMemoryAuditStore, InMemoryIncidentRepository
 from backend.app.services.llm_summarizer import DisabledSummarizer, LlmSummarizer
 from backend.app.services.mcp_client import McpSubprocessTelemetry
 from backend.app.services.page_rate import CoalescingPageGate, PageRateLimiter
 from backend.app.services.retrying_sms import RetryingSmsPort
 from backend.app.services.seen_ids import InMemorySeenIdStore
+from backend.app.services.telegram_client import TelegramClient
 from backend.app.services.telemetry_adapters import (
     INJECT_PAYLOAD,
     DatabaseTelemetry,
@@ -108,6 +110,7 @@ def build_in_memory_services(settings: Settings) -> ServiceContainer:
         allow_query_secret=settings.allow_query_secret,
         reseed=reseed_noop,
         demo_mode=settings.demo_mode,
+        demo_sessions=DemoSessions(ttl_seconds=settings.demo_session_ttl_seconds),
         raw_logs=sample_logs,
         approval_ttl_seconds=settings.approval_ttl_seconds,
         inflight_stale_seconds=settings.inflight_stale_seconds,
@@ -162,7 +165,15 @@ async def build_real_services(settings: Settings, stack: AsyncExitStack) -> Serv
     redis = Redis.from_url(settings.redis_url)
     stack.push_async_callback(redis.aclose)
 
-    sms = AfricasTalkingSmsAdapter(settings.africastalking.model_copy(update={"dry_run": settings.dry_run}))
+    # DEMO_MODE forces dry run: no provider is ever called (validate_for_runtime also refuses live credentials).
+    send_dry_run = settings.dry_run or settings.demo_mode
+    sms: AfricasTalkingSmsAdapter | TelegramClient
+    telegram: TelegramClient | None = None
+    if settings.telegram.enabled:
+        telegram = TelegramClient(settings.telegram, dry_run=send_dry_run)
+        sms = telegram
+    else:
+        sms = AfricasTalkingSmsAdapter(settings.africastalking.model_copy(update={"dry_run": send_dry_run}))
     stack.push_async_callback(sms.aclose)
 
     telemetry: DatabaseTelemetry | McpSubprocessTelemetry
@@ -236,6 +247,10 @@ async def build_real_services(settings: Settings, stack: AsyncExitStack) -> Serv
         allow_query_secret=settings.allow_query_secret,
         reseed=reseed if settings.dry_run else None,  # live mode never reseeds demo logs (Req 11.2)
         demo_mode=settings.demo_mode and settings.dry_run,
+        demo_sessions=DemoSessions(ttl_seconds=settings.demo_session_ttl_seconds),
+        channel="telegram" if telegram is not None else "africastalking",
+        telegram=telegram,
+        telegram_webhook_secret=settings.telegram.webhook_secret.get_secret_value(),
         raw_logs=evidence_logs if log_store is not None and settings.dry_run else None,
         summary_source=summarizer.source_for,
         ping_postgres=ping_postgres,
