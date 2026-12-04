@@ -651,18 +651,24 @@ async def test_scripts_apply_twice_in_a_row_in_a_differently_named_database() ->
         assert await conn.fetchval("SELECT current_database()") != _PRODUCTION_DB_NAME
         roles = await _can_manage_roles(conn)
         files = ["10_schema.sql"] + (["20_roles.sql"] if roles else []) + ["30_demo_seed.sql"]
-        for _ in range(2):
-            for name in files:
-                await conn.execute(_sql(name))
+        async def apply_all() -> dict[str, int]:
+            for script in files:
+                await conn.execute(_sql(script))
             await conn.execute(_sql("migrations/001_hardening_columns.sql"))
-        counts = await conn.fetchrow(
-            "SELECT (SELECT count(*) FROM approved_runbooks) AS runbooks, "
-            "(SELECT count(*) FROM incidents) AS incidents, "
-            "(SELECT count(*) FROM audit_trail) AS audit, "
-            "(SELECT count(*) FROM service_logs) AS logs"
-        )
-        assert counts is not None
-        assert (counts["runbooks"], counts["incidents"], counts["audit"], counts["logs"]) == (6, 2, 3, 16)
+            row = await conn.fetchrow(
+                "SELECT (SELECT count(*) FROM approved_runbooks) AS runbooks, "
+                "(SELECT count(*) FROM incidents) AS incidents, "
+                "(SELECT count(*) FROM audit_trail) AS audit, "
+                "(SELECT count(*) FROM service_logs) AS logs"
+            )
+            assert row is not None
+            return {key: int(row[key]) for key in ("runbooks", "incidents", "audit", "logs")}
+
+        # The seed defines the expected row counts: the first pass is the baseline, so editing the
+        # seed never needs a number changed here. The second pass must add nothing (idempotence).
+        first = await apply_all()
+        assert all(count > 0 for count in first.values()), first
+        assert await apply_all() == first
         if roles:
             assert await conn.fetchval(
                 "SELECT has_database_privilege('mcp_reader', current_database(), 'CONNECT')"

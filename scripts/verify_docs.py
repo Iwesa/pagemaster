@@ -48,6 +48,7 @@ ROUTE_RE = re.compile(r"^(?:(GET|POST|PUT|DELETE|PATCH) )?(/[A-Za-z0-9_./{}-]*)$
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\(\))?$")
 ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
+HTTP_METHODS = {"get", "put", "post", "delete", "patch", "head", "options", "trace"}  # excludes OpenAPI "parameters"
 QUOTE_RE = re.compile(r'"([^"]{4,})"')
 
 
@@ -111,12 +112,10 @@ def app_routes() -> set[tuple[str, str]]:
     settings = Settings(use_in_memory=True, demo_mode=True, frontend_dir=None)
     app = create_app(build_in_memory_services(settings), settings)
     routes: set[tuple[str, str]] = set()
-    for route in app.routes:
-        path = getattr(route, "path", None)
-        methods = getattr(route, "methods", None) or {"GET"}
-        if isinstance(path, str):
-            for method in methods:
-                routes.add((method, re.sub(r"\{[^}]*\}", "{}", path)))
+    for path, operations in app.openapi()["paths"].items():
+        for method in operations:
+            if method.lower() in HTTP_METHODS:
+                routes.add((method.upper(), re.sub(r"\{[^}]*\}", "{}", path)))
     return routes
 
 

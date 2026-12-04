@@ -1,5 +1,6 @@
 # Runtime (pinned to the versions installed and tested in this repo's venv)
 fastapi==0.162.7
+starlette==1.10.0  # transitive of fastapi; pinned to the tested version
 uvicorn[standard]==0.54.0
 langgraph==1.2.22
 langgraph-checkpoint-postgres==3.2.1
