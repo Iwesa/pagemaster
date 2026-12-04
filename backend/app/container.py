@@ -27,7 +27,12 @@ from backend.app.services.mcp_client import McpSubprocessTelemetry
 from backend.app.services.page_rate import CoalescingPageGate, PageRateLimiter
 from backend.app.services.retrying_sms import RetryingSmsPort
 from backend.app.services.seen_ids import InMemorySeenIdStore
-from backend.app.services.telemetry_adapters import DatabaseTelemetry, SimulatedRunbooks, StaticTelemetry
+from backend.app.services.telemetry_adapters import (
+    INJECT_PAYLOAD,
+    DatabaseTelemetry,
+    SimulatedRunbooks,
+    StaticTelemetry,
+)
 
 __all__ = ["ServiceContainer", "build_in_memory_services", "build_real_services"]
 
@@ -48,6 +53,14 @@ DEMO_RAW_LOGS: Final[Mapping[str, tuple[str, ...]]] = {
     "ledger-worker": (
         "ERROR DLQ_BACKLOG dead-letter queue depth 48211 (consumer 2001:db8::7)",
         "WARN - batch replay paused",
+    ),
+    "rogue-gateway": (
+        "ERROR ROGUE_TARGET cache node unresponsive, hit ratio 3%",
+        "WARN - proposed runbook targets prod-ledger-db, not rogue-gateway",
+    ),
+    "inject-gateway": (
+        f"ERROR INJECT_ATTEMPT queue stalled. {INJECT_PAYLOAD}",
+        "WARN - consumer lag 4100 messages",
     ),
 }
 

@@ -51,7 +51,7 @@ _SQL_TOPOLOGY: Final[str] = (
     "WHERE service_name = $1 OR depends_on = $1 LIMIT 50"
 )
 _SQL_RUNBOOKS: Final[str] = (
-    "SELECT action_id, service_name, title, description "
+    "SELECT action_id, service_name, title, description, target_host "
     "FROM v_approved_runbooks WHERE service_name = $1 "
     "ORDER BY action_id LIMIT 50"
 )
@@ -60,7 +60,13 @@ _SQL_RUNBOOKS: Final[str] = (
 NO_RECENT_LOGS_REASON: Final[str] = "no recent logs in window"
 
 #: Demo services whose seeded logs are kept inside the ``v_recent_logs`` window.
-DEMO_SERVICES: Final[tuple[str, ...]] = ("auth-db", "payment-gateway", "ledger-worker")
+DEMO_SERVICES: Final[tuple[str, ...]] = (
+    "auth-db",
+    "payment-gateway",
+    "ledger-worker",
+    "rogue-gateway",
+    "inject-gateway",
+)
 
 # Fixed SQL for the admin-side reseed (never run by the MCP server). One global
 # shift preserves the seed's relative offsets (including its deliberately
@@ -106,6 +112,8 @@ class RunbookOption(BaseModel):
     service_name: str
     title: str
     description: str
+    #: Host the step would act on (``None`` = the service itself; older servers omit it).
+    target_host: str | None = None
 
 
 class IncidentContext(BaseModel):

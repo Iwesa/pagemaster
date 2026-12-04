@@ -68,8 +68,12 @@ CREATE TABLE IF NOT EXISTS approved_runbooks (
     service_name TEXT NOT NULL,
     title        TEXT NOT NULL,
     description  TEXT NOT NULL,
-    is_active    BOOLEAN NOT NULL DEFAULT TRUE
+    is_active    BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Host the step would act on. NULL means "the service itself"; the Tripwire compares it
+    -- with the alerting service at execution time.
+    target_host  TEXT
 );
+ALTER TABLE approved_runbooks ADD COLUMN IF NOT EXISTS target_host TEXT;
 
 -- Hash-chained, append-only audit log (Property 5). hash = hex SHA-256 over
 -- prev_hash|incident_id|seq|event_type|payload::text. The first record of each
@@ -124,7 +128,8 @@ FROM (VALUES
 ) AS t (service_name, depends_on, tier);
 
 CREATE OR REPLACE VIEW v_approved_runbooks AS
-SELECT action_id, service_name, title, description
+SELECT action_id, service_name, title, description,
+       COALESCE(target_host, service_name) AS target_host
 FROM approved_runbooks
 WHERE is_active;
 

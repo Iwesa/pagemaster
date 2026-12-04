@@ -161,7 +161,7 @@ async def test_reseed_recent_logs_uses_fixed_parameterized_sql() -> None:
     assert await reseed_recent_logs(cast(Any, pool)) == 17
     sql, args = pool.reseed_calls[0]
     assert sql.startswith("UPDATE service_logs") and "$1" in sql
-    assert args == (["auth-db", "payment-gateway", "ledger-worker"],)
+    assert args == (["auth-db", "payment-gateway", "ledger-worker", "rogue-gateway", "inject-gateway"],)
 
 
 def test_incident_context_model_default_unchanged() -> None:

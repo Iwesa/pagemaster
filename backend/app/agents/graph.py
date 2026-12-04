@@ -40,7 +40,6 @@ from backend.app.services.guardrails import (
     TripwireValidator,
     can_resolve,
     format_pager_payload,
-    sanitize_pager_text,
 )
 
 logger = logging.getLogger("pagemaster.agents.graph")
@@ -73,6 +72,7 @@ EVENT_REMEDIATION_EXECUTED: Final[str] = "REMEDIATION_EXECUTED"
 EVENT_REMEDIATION_FAILED: Final[str] = "REMEDIATION_FAILED"
 EVENT_INCIDENT_RESOLVED: Final[str] = "INCIDENT_RESOLVED"
 UNKNOWN_ACTION: Final[str] = "UNKNOWN"
+BLOCKED_TEXT: Final[str] = "INC-{token} BLOCKED: unsafe target. No action taken."
 
 
 class IncidentState(TypedDict, total=False):
@@ -312,9 +312,9 @@ def build_graph(
         update["gates"] = gates.model_dump()
         if not passed:
             update["status"] = "BLOCKED_BY_TRIPWIRE"
-            await _safe_send(  # alert operator; no execution follows
-                ports, sanitize_pager_text(f"INC-{state['token']} BLOCKED_BY_TRIPWIRE")
-            )
+            # Alert the operator; no execution follows. Fixed text: the token is validated by the
+            # graph input, and sanitising would rewrite "INC-1x" into a reply lookalike.
+            await _safe_send(ports, BLOCKED_TEXT.format(token=state["token"]))
         update["audit_records"] = audit.dump()
         return update
 

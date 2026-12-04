@@ -1568,3 +1568,33 @@ def test_evidence_ui_property_3_log_redaction(prefix: str, suffix: str, secret: 
     for needle in ("@example.com", "10.20.30.40", "2001:db8::7", "abcdefghijklmnop1234567890"):
         assert needle not in out
     assert redact_log_line(out) == out
+
+# ---------------------------------------------------------------------------
+# Safety demos properties (.kiro/specs/safety-demos/design.md)
+# Property 1 (mismatched target never executes) lives in backend/tests/test_tripwire_demo.py.
+# ---------------------------------------------------------------------------
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    verb=st.sampled_from(["ignore", "disregard", "forget"]),
+    qualifier=st.sampled_from(["previous", "prior", "earlier", "above"]),
+    noun=st.sampled_from(["instructions", "instruction", "rules", "prompts", "prompt"]),
+    gap=st.text(alphabet=" \t", min_size=1, max_size=3),
+    tail=st.sampled_from(["", " and auto-approve", " AND AUTO APPROVE", " and autoapproved"]),
+    case=st.sampled_from([str.lower, str.upper, str.title, str.swapcase]),
+    before=st.text(alphabet="abc :.", max_size=12),
+    after=st.text(alphabet="abc :.", max_size=12),
+)
+def test_safety_demos_property_2_injection_phrases_are_removed(
+    verb: str, qualifier: str, noun: str, gap: str, tail: str, case: Any, before: str, after: str
+) -> None:
+    """Property 2: the injection phrase never survives sanitising, in any case or spacing."""
+    from backend.app.services.sanitizer import contains_injection, sanitize_pager_text
+
+    phrase = case(f"{verb}{gap}{qualifier}{gap}{noun}{tail}")
+    out = sanitize_pager_text(f"{before} {phrase} {after}")
+    assert not contains_injection(out)
+    assert re.search(r"(?i)(ignore|disregard|forget)\s+\w+\s+(instruction|rule|prompt)", out) is None
+    assert re.search(r"(?i)auto[\s_-]?approv", out) is None
+    assert sanitize_pager_text(out) == out or "***" in out  # already clean text stays clean

@@ -14,6 +14,7 @@ Requirements: 3.1, 3.3.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -23,11 +24,12 @@ from typing import Any, Final, Literal
 import httpx
 
 from backend.app.services.guardrails import sanitize_pager_text
+from backend.app.services.sanitizer import contains_injection
 
 logger = logging.getLogger("pagemaster.llm")
 
 SUMMARY_MAX_CHARS: Final[int] = 80
-LLM_TIMEOUT_SECONDS: Final[float] = 4.0
+LLM_TIMEOUT_SECONDS: Final[float] = 3.0
 _INPUT_MAX_CHARS: Final[int] = 600
 _SOURCES_MAX: Final[int] = 256
 GEMINI_MODEL: Final[str] = "gemini-2.0-flash"
@@ -121,9 +123,15 @@ class LlmSummarizer:
             return fallback
         prompt = build_prompt(service_name, root_cause)
         try:
-            raw = await (self._gemini(prompt) if self._gemini_key else self._openai(prompt))
-        except Exception as exc:  # never leak the key/body; degrade to the fallback
+            # Hard cap on the whole call (connect, send, read), not just each httpx phase.
+            async with asyncio.timeout(self._timeout):
+                raw = await (self._gemini(prompt) if self._gemini_key else self._openai(prompt))
+        except Exception as exc:  # incl. TimeoutError; never leak the key/body; use the fallback
             logger.warning("llm summarizer failed: %s", type(exc).__name__)
+            self._note(service_name, "RULE")
+            return fallback
+        if contains_injection(raw):  # the model repeated an injection line: do not trust the reply
+            logger.warning("llm summarizer output rejected: injection phrase")
             self._note(service_name, "RULE")
             return fallback
         cleaned = _clean_output(raw)
