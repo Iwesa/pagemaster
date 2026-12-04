@@ -1,4 +1,4 @@
-﻿# Requirements Document: Safety Demos
+# Requirements Document: Safety Demos
 
 ## Introduction
 

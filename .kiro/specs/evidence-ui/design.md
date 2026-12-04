@@ -1,4 +1,4 @@
-﻿# Design Document: Evidence UI
+# Design Document: Evidence UI
 
 ## Overview
 

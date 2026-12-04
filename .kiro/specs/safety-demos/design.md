@@ -1,4 +1,4 @@
-﻿# Design Document: Safety Demos
+# Design Document: Safety Demos
 
 ## Data
 

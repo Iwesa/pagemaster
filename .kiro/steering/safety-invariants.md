@@ -1,4 +1,4 @@
-﻿---
+---
 inclusion: fileMatch
 fileMatchPattern: ["backend/app/services/guardrails.py", "backend/app/services/tripwire.py", "backend/app/agents/**", "backend/app/api/**"]
 ---

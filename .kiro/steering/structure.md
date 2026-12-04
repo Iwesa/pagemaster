@@ -1,4 +1,4 @@
-﻿---
+---
 inclusion: always
 ---
 # Structure and hexagonal boundaries

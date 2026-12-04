@@ -1,4 +1,4 @@
-﻿# Implementation Plan: Safety Demos
+# Implementation Plan: Safety Demos
 
 - [x] 1. Data
   - [x] 1.1 `target_host` column and view column in `database/10_schema.sql`. _Requirements: 1.2_

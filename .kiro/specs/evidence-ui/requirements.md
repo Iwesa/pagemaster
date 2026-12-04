@@ -1,4 +1,4 @@
-﻿# Requirements Document: Evidence UI
+# Requirements Document: Evidence UI
 
 ## Introduction
 
