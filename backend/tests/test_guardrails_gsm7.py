@@ -97,8 +97,42 @@ def test_validate_outbound_counts_septets() -> None:
 
 def test_payload_layout_with_titles() -> None:
     payload = format_pager_payload("AB", "auth-db", "pool 99%", "Reset connection pool", "Failover to replica")
-    assert payload.text == "INC-AB auth-db: pool 99%. AB-1:Reset connection AB-2:Failover to"
+    assert payload.text == "INC-AB auth-db: pool 99%. Reply AB-1:Reset connection pool AB-2:Failover to replica"
     assert not payload.clamped
+
+
+def test_long_summary_is_truncated_before_titles_shrink() -> None:
+    text = format_pager_payload("AB", "auth-db", "x" * 400, "Reset connection pool", "Failover to replica").text
+    assert gsm7_septets(text) <= 160
+    assert text.endswith("AB-1:Reset connection pool AB-2:Failover to replica")
+
+
+def test_short_titles_used_only_when_full_titles_do_not_fit() -> None:
+    long_titles = ["Reset connection pool " * 3, "Failover to replica " * 3]
+    text = format_pager_payload(
+        "AB", "auth-db", "pool 99%", option_titles=long_titles, short_titles=["Reset pool", "Failover"]
+    ).text
+    assert gsm7_septets(text) <= 160
+    assert "AB-1:Reset pool AB-2:Failover" in text
+    fits = format_pager_payload(
+        "AB", "auth-db", "pool 99%", option_titles=["Reset connection pool", "Failover to replica"],
+        short_titles=["Reset pool", "Failover"],
+    ).text
+    assert "AB-1:Reset connection pool AB-2:Failover to replica" in fits
+
+
+def test_truncated_titles_cut_at_word_boundary_without_dangling_stop_word() -> None:
+    text = format_pager_payload("AB", "auth-db", "x" * 400, "Failover to the standby replica node " * 3, "Rollback of the").text
+    assert gsm7_septets(text) <= 160
+    title2 = text.split("AB-2:", 1)[1]
+    assert title2 == "Rollback"
+
+
+def test_reply_word_needs_six_spare_septets_and_a_safe_token() -> None:
+    assert "Reply AB-1" in format_pager_payload("AB", "svc", "disk full", "Restart", "Failover").text
+    assert "Reply" not in format_pager_payload("1B", "svc", "disk full", "Restart", "Failover").text
+    full = format_pager_payload("AB", "svc", "x" * 400, "Restart", "Failover").text
+    assert gsm7_septets(full) <= 160
 
 
 def test_missing_titles_fall_back_and_codes_survive_long_input() -> None:

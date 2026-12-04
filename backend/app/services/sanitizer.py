@@ -349,32 +349,70 @@ class PagerPayload(BaseModel):
 
 TITLE_MAX_SEPTETS: Final[int] = 16
 _OPTION_LETTERS: Final[str] = "AB"
-_TITLE_CAPS: Final[tuple[int, ...]] = (TITLE_MAX_SEPTETS, 12, 8, 4)
+#: Title steps tried in order, as ``(use_short_label, cap)``. The first keeps the full titles;
+#: later steps use the per-runbook short label (when there is one), then cap at ``cap`` septets
+#: (``None`` = no cap). The summary is truncated down to ``_MIN_SUMMARY_SEPTETS`` before the
+#: next step is taken.
+_TITLE_STEPS: Final[tuple[tuple[bool, int | None], ...]] = (
+    (False, None),
+    (True, None),
+    (True, TITLE_MAX_SEPTETS),
+    (True, 12),
+    (True, 8),
+    (True, 4),
+)
 _MIN_SUMMARY_SEPTETS: Final[int] = 12
+#: Words a title must not end with: ``Failover to`` reads as a broken label.
+_STOP_WORDS: Final[frozenset[str]] = frozenset(
+    {"a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "and", "or", "with", "from"}
+)
+_TITLE_TRIM: Final[str] = " :.,-"
+_REPLY_WORD: Final[str] = "Reply "
 
 
-def _shorten_title(title: str, limit: int) -> str:
-    """Cap ``title`` at ``limit`` septets, preferring a word boundary."""
-    if gsm7_septets(title) <= limit:
-        return title
+def _strip_stop_words(title: str) -> str:
+    """Drop trailing punctuation and trailing stop words (``Failover to`` -> ``Failover``)."""
+    text = title.rstrip(_TITLE_TRIM)
+    while True:
+        head, _, last = text.rpartition(" ")
+        if last.lower() not in _STOP_WORDS:
+            return text
+        text = head.rstrip(_TITLE_TRIM)
+
+
+def _shorten_title(title: str, limit: int | None) -> str:
+    """Cap ``title`` at ``limit`` septets at a word boundary; never end on a stop word.
+
+    ``limit=None`` keeps the whole title. Trailing stop words are dropped in every case, so
+    the result is empty when the title consists of stop words only.
+    """
+    if limit is None or gsm7_septets(title) <= limit:
+        return _strip_stop_words(title)
     cut = clamp_to_septets(title, limit)
     if len(cut) < len(title) and title[len(cut)] != " " and " " in cut:
         cut = cut[: cut.rindex(" ")]
-    return cut.rstrip(" :.-")
+    return _strip_stop_words(cut)
 
 
 def short_title(
-    raw: str | None, option: int, limit: int = TITLE_MAX_SEPTETS, *, _reasons: set[ClampReason] | None = None
+    raw: str | None,
+    option: int,
+    limit: int | None = TITLE_MAX_SEPTETS,
+    *,
+    _reasons: set[ClampReason] | None = None,
 ) -> str:
     """Short pager title for reply option ``option`` (1 or 2).
 
     Runs ``raw`` through the same PII/ASCII/GSM-7 pipeline as the summary, then
-    caps it at ``limit`` septets. Falls back to ``Option <n>`` when ``raw`` is
+    caps it at ``limit`` septets (``None``: no cap) at a word boundary, without a trailing
+    stop word such as ``to`` or ``the``. Falls back to ``Option <n>`` when ``raw`` is
     missing or empty after sanitisation.
     """
     fallback = f"Option {_OPTION_LETTERS[(option - 1) % 2]}"  # not "Option 1": "on 1" is a reply lookalike
+    if limit is not None:
+        fallback = clamp_to_septets(fallback, limit).rstrip()  # a fixed label: no stop-word trimming
     if raw is None:
-        return _shorten_title(fallback, limit)
+        return fallback
     report = sanitize_with_report(raw)
     if _reasons is not None:
         if report.redactions:
@@ -386,16 +424,22 @@ def short_title(
         if report.neutralized:
             _reasons.add(ClampReason.CODE_NEUTRALIZED)
     text = _shorten_title(report.text, limit)
-    if not text.strip("?*. -"):
-        text = fallback
-    return _shorten_title(text, limit) or fallback[:limit]
+    return text if text.strip("?*. -") else fallback
 
 
 MAX_PAGE_OPTIONS: Final[int] = 2
 NO_ACTION_TEXT: Final[str] = "No approved action. Manual response needed."
 
 
-def _option_suffix(token: str, titles: Sequence[str | None], cap: int, reasons: set[ClampReason]) -> str:
+def _option_suffix(
+    token: str,
+    titles: Sequence[str | None],
+    cap: int | None,
+    reasons: set[ClampReason],
+    *,
+    reply_word: bool = False,
+    short_labels: Sequence[str | None] = (),
+) -> str:
     """Page tail: ``. <TOKEN>-1:<t1> <TOKEN>-2:<t2>`` per option, or the no-action notice.
 
     ``short_title`` sanitises each title, including reply-code neutralisation, before the real
@@ -405,13 +449,17 @@ def _option_suffix(token: str, titles: Sequence[str | None], cap: int, reasons: 
         return f". {NO_ACTION_TEXT}"
     # A title ending in two alphanumerics, a space and a token that starts with 1 or 2 would read as
     # a reply (``11 1`` in ``...:11 10-2``). Only then is ``,`` used between the options instead.
-    parts = [f"{token}-{n}:{short_title(raw, n, cap, _reasons=reasons)}" for n, raw in enumerate(titles, 1)]
+    labels = [short_labels[i] if i < len(short_labels) else None for i in range(len(titles))]
+    parts = [
+        f"{token}-{n}:{short_title(label or raw, n, cap, _reasons=reasons)}"
+        for n, (raw, label) in enumerate(zip(titles, labels, strict=True), 1)
+    ]
     options = parts[0]
     for part in parts[1:]:
         tail = options[-2:]
         joins_badly = token[0] in "12" and len(tail) == 2 and tail.isalnum() and tail.isascii()
         options += ("," if joins_badly else " ") + part
-    return f". {options}"
+    return f". {_REPLY_WORD if reply_word else ''}{options}"
 
 
 def format_pager_payload(
@@ -422,6 +470,7 @@ def format_pager_payload(
     title2: str | None = None,
     *,
     option_titles: Sequence[str | None] | None = None,
+    short_titles: Sequence[str | None] = (),
 ) -> PagerPayload:
     """Build ``INC-<TOKEN> <service>: <summary>. <TOKEN>-1:<t1> <TOKEN>-2:<t2>``.
 
@@ -434,8 +483,11 @@ def format_pager_payload(
 
     The result is pure ASCII, at most 160 GSM-7
     septets, and free of emails, IP addresses, bearer tokens and high-entropy
-    secrets. The summary is truncated first, then the titles shrink; no
-    offered reply code is ever dropped. ``clamped`` is true when the summary/service had
+    secrets. Titles are shown in full. Only when the page would exceed 160 septets is the
+    summary truncated (down to a minimum), then the titles shrink: first to the optional
+    ``short_titles`` (one per option, same order), then by truncation at a word boundary.
+    No title ends in a stop word (``to``, ``of``, ``the``, ``a``...) and no offered reply
+    code is ever dropped. ``Reply`` is put before the first code when at least 6 septets remain. ``clamped`` is true when the summary/service had
     to be redacted, ASCII-folded or truncated (title shortening alone is by
     design and does not count), so the caller can record a ``GUARDRAIL_CLAMPED``
     audit event (Req 3.3).
@@ -483,11 +535,15 @@ def format_pager_payload(
     prefix = f"INC-{token} {service}: "
     suffix = ""
     budget = 0
-    for cap in _TITLE_CAPS:
-        suffix = _option_suffix(token, raw_titles, cap, reasons)
+    for use_short, cap in _TITLE_STEPS:
+        step_reasons: set[ClampReason] = set()
+        suffix = _option_suffix(
+            token, raw_titles, cap, step_reasons, short_labels=short_titles if use_short else ()
+        )
         budget = PAGER_MAX_CHARS - gsm7_septets(prefix) - gsm7_septets(suffix)
         if budget >= _MIN_SUMMARY_SEPTETS:
             break
+    reasons |= step_reasons
 
     body = _clean(summary) or "alert"
     for _ in range(3):
@@ -509,6 +565,10 @@ def format_pager_payload(
         reasons.add(ClampReason.REDACTED)
 
     text = f"{prefix}{body}{suffix}"
+    if raw_titles and token[0] not in "12" and gsm7_septets(text) + len(_REPLY_WORD) <= PAGER_MAX_CHARS:
+        # ``Reply 12-1`` would read as the lookalike ``ly 1``, so tokens starting with 1 or 2 skip it.
+        suffix = suffix.replace(". ", f". {_REPLY_WORD}", 1)
+        text = f"{prefix}{body}{suffix}"
     if gsm7_septets(text) > PAGER_MAX_CHARS or not text.isascii() or _redact(text)[1] > 0:
         # Last-resort deterministic fallback; cannot violate the invariant.
         reasons.add(ClampReason.TRUNCATED)

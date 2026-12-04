@@ -51,9 +51,9 @@ _SQL_TOPOLOGY: Final[str] = (
     "WHERE service_name = $1 OR depends_on = $1 LIMIT 50"
 )
 _SQL_RUNBOOKS: Final[str] = (
-    "SELECT action_id, service_name, title, description, target_host "
+    "SELECT action_id, service_name, title, description, target_host, short_title, risk_rank "
     "FROM v_approved_runbooks WHERE service_name = $1 "
-    "ORDER BY action_id LIMIT 50"
+    "ORDER BY risk_rank, action_id LIMIT 50"
 )
 
 
@@ -114,6 +114,10 @@ class RunbookOption(BaseModel):
     description: str
     #: Host the step would act on (``None`` = the service itself; older servers omit it).
     target_host: str | None = None
+    #: Optional short pager label (``None`` = truncate the title when space is short).
+    short_title: str | None = None
+    #: Risk of the step, lower is safer (older servers omit it: unrated).
+    risk_rank: int = 5
 
 
 class IncidentContext(BaseModel):

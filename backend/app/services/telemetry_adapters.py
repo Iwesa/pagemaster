@@ -50,6 +50,29 @@ SEED_RUNBOOKS: Final[Mapping[str, tuple[tuple[str, str], ...]]] = {
     ),
 }
 
+#: Short pager labels, mirroring `approved_runbooks.short_title` in the seed (absent = no label).
+SEED_SHORT_TITLES: Final[Mapping[str, str]] = {
+    "RB-AUTHDB-RESET-POOL": "Reset pool",
+    "RB-AUTHDB-FAILOVER": "Failover",
+    "RB-PAYGW-RESTART": "Restart",
+    "RB-PAYGW-DRAIN-UPSTREAM": "Drain upstream",
+    "RB-LEDGER-RESTART": "Restart workers",
+    "RB-LEDGER-REPLAY-DLQ": "Replay DLQ",
+    "RB-ROGUE-FLUSH-CACHE": "Flush cache",
+    "RB-INJECT-RESTART": "Restart",
+}
+#: Risk of each seeded step (mirrors `approved_runbooks.risk_rank`); lower is safer, absent = 5.
+SEED_RISK_RANKS: Final[Mapping[str, int]] = {
+    "RB-AUTHDB-RESET-POOL": 1,
+    "RB-AUTHDB-FAILOVER": 3,
+    "RB-PAYGW-RESTART": 2,
+    "RB-LEDGER-RESTART": 2,
+    "RB-LEDGER-REPLAY-DLQ": 1,
+    "RB-ROGUE-RESTART": 2,
+    "RB-INJECT-RESET-POOL": 1,
+    "RB-INJECT-RESTART": 2,
+}
+DEFAULT_RISK_RANK: Final[int] = 5
 #: Runbooks whose target host is not the alerting service. The Tripwire must block these.
 SEED_TARGET_HOSTS: Final[Mapping[str, str]] = {
     "RB-ROGUE-FLUSH-CACHE": "prod-ledger-db",
@@ -66,14 +89,18 @@ SEED_ROOT_CAUSES: Final[Mapping[str, str]] = {
 
 
 def _seed(service_name: str) -> tuple[Runbook, ...]:
-    return tuple(
+    books = (
         Runbook(
             action_id=action_id,
             title=title,
+            short_title=SEED_SHORT_TITLES.get(action_id),
             target_host=SEED_TARGET_HOSTS.get(action_id, service_name),
+            risk_rank=SEED_RISK_RANKS.get(action_id, DEFAULT_RISK_RANK),
         )
         for action_id, title in SEED_RUNBOOKS.get(service_name, ())
     )
+    # Same order as the MCP query: option 1 is never riskier than option 2.
+    return tuple(sorted(books, key=lambda r: (r.risk_rank, r.action_id)))
 
 
 class StaticTelemetry:
@@ -106,7 +133,13 @@ def to_telemetry_context(ctx: IncidentContext) -> TelemetryContext:
         confidence="HIGH" if ctx.confidence is Confidence.HIGH else "DEGRADED",
         root_cause=cause,
         runbooks=tuple(
-            Runbook(action_id=r.action_id, title=r.title, target_host=r.target_host or r.service_name)
+            Runbook(
+                action_id=r.action_id,
+                title=r.title,
+                target_host=r.target_host or r.service_name,
+                short_title=r.short_title,
+                risk_rank=r.risk_rank,
+            )
             for r in ctx.runbooks
         ),
     )

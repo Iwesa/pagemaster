@@ -557,6 +557,8 @@ _p7_text = st.one_of(
     ).map(" ".join),
 )
 _p7_title = st.one_of(st.none(), _p7_text)
+#: Stop words a page title never ends with (the single-word titles are replaced by ``Option A/B``).
+_STOP = {"a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "and", "or", "with", "from"}
 _GSM_ALL = sorted(_GSM7_BASIC | _GSM7_EXTENSION)
 _ASCII_EXT = set("^{}\\[~]|")
 
@@ -588,15 +590,15 @@ def test_property_7_single_sms_septet_budget(
     token=tokens,
     service=_p7_text,
     summary=_p7_text,
-    t1=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=4),
-    t2=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=4),
+    t1=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=4).filter(lambda s: s not in _STOP),
+    t2=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=4).filter(lambda s: s not in _STOP),
 )
 def test_property_7_short_titles_appear_verbatim(token: str, service: str, summary: str, t1: str, t2: str) -> None:
     """**Validates: Requirements 3.1, 3.2**"""
     text = format_pager_payload(token, service, summary, t1, t2).text
     # A "," joins the options when t1 ends in two alphanumerics and the token starts with 1 or 2.
     sep = "," if token[0] in "12" and t1[-2:].isalnum() and len(t1[-2:]) == 2 else " "
-    assert text.endswith(f". {token}-1:{t1}{sep}{token}-2:{t2}")
+    assert text.endswith(f" {token}-1:{t1}{sep}{token}-2:{t2}")
 
 
 @settings(max_examples=200, deadline=None)
@@ -1633,3 +1635,38 @@ def test_safety_demos_property_2_injection_phrases_are_removed(
     assert re.search(r"(?i)(ignore|disregard|forget)\s+\w+\s+(instruction|rule|prompt)", out) is None
     assert re.search(r"(?i)auto[\s_-]?approv", out) is None
     assert sanitize_pager_text(out) == out or "***" in out  # already clean text stays clean
+# ---------------------------------------------------------------------------
+# Property: full titles first, shortened ones never end on a stop word
+# ---------------------------------------------------------------------------
+_TITLE_WORDS = st.sampled_from(
+    ["Reset", "connection", "pool", "Failover", "to", "of", "the", "a", "replica", "To", "The", "Restart", "x"]
+)
+_title_text = st.one_of(
+    st.lists(_TITLE_WORDS, min_size=1, max_size=14).map(" ".join),
+    st.text(max_size=60),
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    token=tokens,
+    service=_p7_text,
+    summary=st.one_of(_p7_text, st.text(max_size=400)),
+    titles=st.lists(_title_text, min_size=1, max_size=2),
+    shorts=st.lists(st.one_of(st.none(), _title_text), min_size=2, max_size=2),
+)
+def test_property_titles_fit_codes_present_and_no_stop_word_ending(
+    token: str, service: str, summary: str, titles: list[str], shorts: list[str | None]
+) -> None:
+    """Any summary and titles: <= 160 septets, every offered code present, no title ends in a stop word."""
+    text = format_pager_payload(token, service, summary, option_titles=titles, short_titles=shorts).text
+    assert gsm7_septets(text) <= 160
+    assert text.isascii() and text.startswith(f"INC-{token} ")
+    for n in range(1, len(titles) + 1):
+        assert f"{token}-{n}" in text
+    parts = re.split(rf"[ ,]{token}-\d:", text)[1:] if f"{token}-1:" in text else []
+    for title in parts:
+        if title in ("Option A", "Option B"):  # fixed placeholder for an empty title
+            continue
+        assert title.rsplit(" ", 1)[-1].lower() not in _STOP, text
+

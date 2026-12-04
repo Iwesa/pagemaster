@@ -75,9 +75,16 @@ CREATE TABLE IF NOT EXISTS approved_runbooks (
     is_active    BOOLEAN NOT NULL DEFAULT TRUE,
     -- Host the step would act on. NULL means "the service itself"; the Tripwire compares it
     -- with the alerting service at execution time.
-    target_host  TEXT
+    target_host  TEXT,
+    -- Optional short label for the pager, used only when the full title does not fit.
+    short_title  TEXT,
+    -- Risk of the step, lower is safer. Runbooks are listed by risk_rank, action_id, so
+    -- option 1 is never riskier than option 2 (1 reset/replay, 2 restart, 3 failover, 5 unrated).
+    risk_rank    SMALLINT NOT NULL DEFAULT 5
 );
 ALTER TABLE approved_runbooks ADD COLUMN IF NOT EXISTS target_host TEXT;
+ALTER TABLE approved_runbooks ADD COLUMN IF NOT EXISTS short_title TEXT;
+ALTER TABLE approved_runbooks ADD COLUMN IF NOT EXISTS risk_rank SMALLINT NOT NULL DEFAULT 5;
 
 -- Hash-chained, append-only audit log (Property 5). hash = hex SHA-256 over
 -- prev_hash|incident_id|seq|event_type|payload::text. The first record of each
@@ -133,7 +140,9 @@ FROM (VALUES
 
 CREATE OR REPLACE VIEW v_approved_runbooks AS
 SELECT action_id, service_name, title, description,
-       COALESCE(target_host, service_name) AS target_host
+       COALESCE(target_host, service_name) AS target_host,
+       short_title,
+       risk_rank
 FROM approved_runbooks
 WHERE is_active;
 

@@ -206,7 +206,8 @@ def build_graph(
         books = _runbooks(state)
         offered = books[:MAX_PAGE_OPTIONS]  # one option per approved runbook (Req 3.4)
         payload = format_pager_payload(
-            state["token"], service, summary, option_titles=[b.title for b in offered]
+            state["token"], service, summary, option_titles=[b.title for b in offered],
+            short_titles=[b.short_title for b in offered],
         )
         audit = _Audit(state, ports)
         if payload.audit_event is not None:  # Req 3.3

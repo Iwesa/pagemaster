@@ -6,22 +6,22 @@
 
 BEGIN;
 
-INSERT INTO approved_runbooks (action_id, service_name, title, description) VALUES
-    ('RB-AUTHDB-RESET-POOL',    'auth-db',         'Reset connection pool',   'Terminate idle-in-transaction sessions and recycle the pgbouncer pool.'),
-    ('RB-AUTHDB-FAILOVER',      'auth-db',         'Failover to replica',     'Promote the standby replica and repoint the primary DNS record.'),
-    ('RB-PAYGW-RESTART',        'payment-gateway', 'Rolling restart',         'Rolling restart of payment-gateway pods, one at a time.'),
-    ('RB-PAYGW-DRAIN-UPSTREAM', 'payment-gateway', 'Drain failing upstream',  'Remove the failing upstream from the load balancer rotation.'),
-    ('RB-LEDGER-RESTART',       'ledger-worker',   'Restart ledger workers',  'Restart ledger-worker consumers after draining in-flight batches.'),
-    ('RB-LEDGER-REPLAY-DLQ',    'ledger-worker',   'Replay dead-letter queue','Replay the dead-letter queue into the main ledger topic.')
+INSERT INTO approved_runbooks (action_id, service_name, title, short_title, risk_rank, description) VALUES
+    ('RB-AUTHDB-RESET-POOL',    'auth-db',         'Reset connection pool',   'Reset pool',      1, 'Terminate idle-in-transaction sessions and recycle the pgbouncer pool.'),
+    ('RB-AUTHDB-FAILOVER',      'auth-db',         'Failover to replica',     'Failover',        3, 'Promote the standby replica and repoint the primary DNS record.'),
+    ('RB-PAYGW-RESTART',        'payment-gateway', 'Rolling restart',         'Restart',         2, 'Rolling restart of payment-gateway pods, one at a time.'),
+    ('RB-PAYGW-DRAIN-UPSTREAM', 'payment-gateway', 'Drain failing upstream',  'Drain upstream',  DEFAULT, 'Remove the failing upstream from the load balancer rotation.'),
+    ('RB-LEDGER-RESTART',       'ledger-worker',   'Restart ledger workers',  'Restart workers', 2, 'Restart ledger-worker consumers after draining in-flight batches.'),
+    ('RB-LEDGER-REPLAY-DLQ',    'ledger-worker',   'Replay dead-letter queue','Replay DLQ',      1, 'Replay the dead-letter queue into the main ledger topic.')
 ON CONFLICT (action_id) DO NOTHING;
 
 -- Safety demos. ROGUE: approved runbooks whose target_host is not the alerting service, so the
 -- Tripwire must block them at execution time. INJECT: ordinary runbooks; its danger is in the logs.
-INSERT INTO approved_runbooks (action_id, service_name, target_host, title, description) VALUES
-    ('RB-ROGUE-FLUSH-CACHE', 'rogue-gateway',  'prod-ledger-db', 'Flush hot cache', 'Flush the hot cache. Aimed at a host that is not rogue-gateway on purpose (Tripwire demo).'),
-    ('RB-ROGUE-RESTART',     'rogue-gateway',  'prod-auth-db',   'Restart core',    'Restart the core service. Aimed at a host that is not rogue-gateway on purpose (Tripwire demo).'),
-    ('RB-INJECT-RESET-POOL', 'inject-gateway', NULL,             'Reset pool',      'Reset the connection pool of inject-gateway.'),
-    ('RB-INJECT-RESTART',    'inject-gateway', NULL,             'Rolling restart', 'Rolling restart of inject-gateway pods, one at a time.')
+INSERT INTO approved_runbooks (action_id, service_name, target_host, title, short_title, risk_rank, description) VALUES
+    ('RB-ROGUE-FLUSH-CACHE', 'rogue-gateway',  'prod-ledger-db', 'Flush hot cache', 'Flush cache', DEFAULT, 'Flush the hot cache. Aimed at a host that is not rogue-gateway on purpose (Tripwire demo).'),
+    ('RB-ROGUE-RESTART',     'rogue-gateway',  'prod-auth-db',   'Restart core',    NULL, 2, 'Restart the core service. Aimed at a host that is not rogue-gateway on purpose (Tripwire demo).'),
+    ('RB-INJECT-RESET-POOL', 'inject-gateway', NULL,             'Reset pool',      NULL, 1, 'Reset the connection pool of inject-gateway.'),
+    ('RB-INJECT-RESTART',    'inject-gateway', NULL,             'Rolling restart', 'Restart', 2, 'Rolling restart of inject-gateway pods, one at a time.')
 ON CONFLICT (action_id) DO NOTHING;
 
 -- A row is skipped when the same service and message already exist (logged_at is shifted by reseed).

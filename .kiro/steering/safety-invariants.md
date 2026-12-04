@@ -24,6 +24,10 @@ Build pages only through `format_pager_payload` (`backend/app/services/sanitizer
 
 Authorization data (target host, approved action) is re-queried at execution time by `TripwireValidator` in `backend/app/services/tripwire.py`. Never authorize from state cached during triage (no TOCTOU).
 
+## Option order
+
+Option 1 is never riskier than option 2. Runbooks are listed by `risk_rank, action_id` (lower is safer: 1 pool reset or DLQ replay, 2 restart, 3 failover, 5 unrated) in both the MCP query (`backend/app/mcp/server.py`) and the in-memory seed (`_seed` in `backend/app/services/telemetry_adapters.py`). New runbooks need a `risk_rank` in `database/30_demo_seed.sql` and `SEED_RISK_RANKS`.
+
 ## SMS and webhook authorization
 
 - Inbound replies require: the webhook shared secret, an E.164 sender equal to `ONCALL_PHONE_NUMBER`, a matching shortcode when configured, and message-`id` idempotency.

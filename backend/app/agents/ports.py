@@ -23,6 +23,10 @@ class Runbook(BaseModel):
     action_id: str
     title: str
     target_host: str
+    #: Optional short pager label, used only when the full title does not fit on the page.
+    short_title: str | None = None
+    #: Risk of the step, lower is safer. Telemetry lists runbooks by ``risk_rank, action_id``.
+    risk_rank: int = 5
 
 
 class TelemetryContext(BaseModel):
