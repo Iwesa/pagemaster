@@ -66,12 +66,20 @@ class Duplicate(BaseModel):
 DedupResult = Acquired | Duplicate
 
 
-def compute_fingerprint(service_name: str, error_code: str) -> str:
-    """Stable SHA-256 hex fingerprint of ``(service_name, error_code)``."""
+def compute_fingerprint(service_name: str, error_code: str, scope: str = "") -> str:
+    """Stable SHA-256 hex fingerprint of ``(service_name, error_code)``, optionally within a ``scope``.
+
+    An empty ``scope`` gives the same digest as before scopes existed. A non-empty one (a demo
+    session, see ``services/demo_sessions.session_scope``) gives a different fingerprint, so the
+    same alert in two scopes never collides.
+    """
     digest = hashlib.sha256()
     digest.update(service_name.encode("utf-8"))
     digest.update(b"\x00")  # separator so ("a", "bc") != ("ab", "c")
     digest.update(error_code.encode("utf-8"))
+    if scope:
+        digest.update(b"\x00scope\x00")
+        digest.update(scope.encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -84,12 +92,19 @@ def lock_key(fingerprint: str) -> str:
 class DedupStore(Protocol):
     """Port for atomic fingerprint locking."""
 
-    async def acquire(self, service_name: str, error_code: str, incident_id: UUID) -> DedupResult:
-        """Atomically claim the fingerprint for ``incident_id`` or report the holder."""
+    async def acquire(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> DedupResult:
+        """Atomically claim the fingerprint for ``incident_id`` or report the holder.
+
+        ``scope`` partitions the fingerprint space (one per demo session); ``""`` is the global one.
+        """
         ...
 
-    async def release(self, service_name: str, error_code: str, incident_id: UUID) -> bool:
-        """Free the fingerprint if ``incident_id`` still holds it. True if freed."""
+    async def release(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> bool:
+        """Free the fingerprint if ``incident_id`` still holds it. True if freed. Pass the acquire scope."""
         ...
 
 
@@ -102,8 +117,10 @@ class RedisDedupStore:
         self._client = client
         self._ttl = ttl_seconds
 
-    async def acquire(self, service_name: str, error_code: str, incident_id: UUID) -> DedupResult:
-        fingerprint = compute_fingerprint(service_name, error_code)
+    async def acquire(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> DedupResult:
+        fingerprint = compute_fingerprint(service_name, error_code, scope)
         key = lock_key(fingerprint)
         for _ in range(_MAX_ACQUIRE_ATTEMPTS):
             if await self._client.set(key, str(incident_id), nx=True, ex=self._ttl):
@@ -119,8 +136,10 @@ class RedisDedupStore:
             # Key expired or was released between SET and GET: try again.
         raise DedupError(f"could not acquire or read lock {key}")
 
-    async def release(self, service_name: str, error_code: str, incident_id: UUID) -> bool:
-        key = lock_key(compute_fingerprint(service_name, error_code))
+    async def release(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> bool:
+        key = lock_key(compute_fingerprint(service_name, error_code, scope))
         deleted = await self._client.eval(_RELEASE_LUA, 1, key, str(incident_id))
         return bool(deleted)
 
@@ -149,8 +168,10 @@ class InMemoryDedupStore:
             return None
         return holder
 
-    async def acquire(self, service_name: str, error_code: str, incident_id: UUID) -> DedupResult:
-        fingerprint = compute_fingerprint(service_name, error_code)
+    async def acquire(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> DedupResult:
+        fingerprint = compute_fingerprint(service_name, error_code, scope)
         key = lock_key(fingerprint)
         holder = self._live_holder(key)
         if holder is not None:
@@ -158,8 +179,10 @@ class InMemoryDedupStore:
         self._locks[key] = (incident_id, self._clock() + self._ttl)
         return Acquired(fingerprint=fingerprint, incident_id=incident_id)
 
-    async def release(self, service_name: str, error_code: str, incident_id: UUID) -> bool:
-        key = lock_key(compute_fingerprint(service_name, error_code))
+    async def release(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> bool:
+        key = lock_key(compute_fingerprint(service_name, error_code, scope))
         if self._live_holder(key) != incident_id:
             return False
         del self._locks[key]
@@ -172,6 +195,7 @@ async def release_on_terminal(
     service_name: str,
     error_code: str,
     incident_id: UUID,
+    scope: str = "",
 ) -> bool:
     """Release the fingerprint when ``status`` is ``RESOLVED``, ``BLOCKED_BY_TRIPWIRE``, ``FAILED``, ``EXPIRED`` or ``NO_ACTION``.
 
@@ -179,4 +203,4 @@ async def release_on_terminal(
     """
     if status not in TERMINAL_STATUSES:
         return False
-    return await store.release(service_name, error_code, incident_id)
+    return await store.release(service_name, error_code, incident_id, scope)

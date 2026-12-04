@@ -29,7 +29,7 @@ from backend.app.api.replies import handle_reply
 from backend.app.api.webhooks import AlertAccepted, AlertDeduplicated, AlertPayload, accept_alert
 from backend.app.api.workflow import fail_incident
 from backend.app.services.africastalking_client import AfricasTalkingSmsAdapter
-from backend.app.services.demo_sessions import DemoCapacityError
+from backend.app.services.demo_sessions import DemoCapacityError, session_scope
 from backend.app.services.guardrails import (
     PAGER_MAX_CHARS,
     AuditRecord,
@@ -41,6 +41,7 @@ from backend.app.services.incident_store import ACTIVE_STATUSES, SYSTEM_INCIDENT
 from backend.app.services.sms_common import OutboxMessage
 
 __all__ = [
+    "DEMO_AWAITING_TTL_SECONDS",
     "SESSION_COOKIE",
     "DemoOutboxMessage",
     "DemoReply",
@@ -60,6 +61,7 @@ __all__ = [
     "demo_router",
     "demo_tamper",
     "derive_gates",
+    "expire_stale_demo_awaiting",
     "redact_log_line",
     "run_demo_sweep",
     "sweep_demo_sessions",
@@ -72,6 +74,9 @@ demo_router = APIRouter(prefix="/api/demo")
 SESSION_COOKIE: Final[str] = "pm_demo"
 SESSION_COOKIE_PATH: Final[str] = "/api/demo"
 FULL_RETRY_AFTER_SECONDS: Final[int] = 60
+#: Demo mode only: an unanswered page (``AWAITING_APPROVAL``) expires after 5 minutes, not the approval TTL.
+DEMO_AWAITING_TTL_SECONDS: Final[float] = 300.0
+_LIVE_STATES: Final[tuple[IncidentStatus, ...]] = ("TRIAGING", "AWAITING_APPROVAL", "EXECUTING")
 
 
 # --- Sessions ------------------------------------------------------------------------------------
@@ -167,14 +172,31 @@ async def sweep_demo_sessions(services: AppServices) -> int:
     return removed
 
 
+async def expire_stale_demo_awaiting(services: AppServices) -> int:
+    """Expire ``AWAITING_APPROVAL`` incidents older than 5 minutes (or the approval TTL when shorter).
+
+    A demo visitor who walks away would otherwise hold an incident, a token and a slot under the live
+    cap for the full approval TTL. Uses the store clock, exactly like the reaper. Returns the count.
+    """
+    ttl = min(float(services.approval_ttl_seconds), DEMO_AWAITING_TTL_SECONDS)
+    expired = await services.lifecycle.reap_once(ttl)
+    if expired:
+        logger.info("demo sweep expired %d unanswered pages", expired)
+    return expired
+
+
 async def run_demo_sweep(services: AppServices, interval_seconds: float) -> None:
-    """Background loop for ``DEMO_MODE``: sweep idle sessions every ``interval_seconds`` forever."""
+    """Background loop for ``DEMO_MODE``: every ``interval_seconds`` sweep idle sessions and stale pages."""
     while True:
         await asyncio.sleep(interval_seconds)
         try:
             await sweep_demo_sessions(services)
         except Exception:
             logger.exception("demo sweep failed")
+        try:
+            await expire_stale_demo_awaiting(services)
+        except Exception:
+            logger.exception("demo expiry of unanswered pages failed")
 
 
 # --- Models --------------------------------------------------------------------------------------
@@ -224,7 +246,10 @@ def _require_demo_mode(services: AppServices) -> None:
     "/alert",
     status_code=202,
     response_model=AlertAccepted | AlertDeduplicated,
-    responses={200: {"model": AlertDeduplicated}, 409: {"description": "alert busy in another session"}},
+    responses={
+        200: {"model": AlertDeduplicated},
+        429: {"description": "session limit or the global live-incident cap is reached"},
+    },
 )
 async def demo_alert(
     payload: AlertPayload,
@@ -235,8 +260,10 @@ async def demo_alert(
 ) -> AlertAccepted | AlertDeduplicated:
     """Fire a simulated alert. Under ``DEMO_MODE`` the incident is owned by the caller's session.
 
-    The same alert (service and error code) can only run once at a time. If another session holds
-    it, the answer is ``409``; a repeat from the owner is deduplicated as usual.
+    Deduplication is per session: two sessions can run the same alert at the same time, while a
+    repeat from one session folds into its own incident. At most ``max_live_incidents`` (50)
+    incidents are active across all sessions; past that a new alert gets ``429`` (a repeat of an
+    alert that is already running is still deduplicated).
     """
     _dry_run_adapter(services)
     if sid is None:
@@ -244,13 +271,21 @@ async def demo_alert(
     registry = services.demo_sessions
     if registry.at_capacity(sid):
         raise HTTPException(status_code=429, detail="too many incidents in this demo session; reset it")
-    result = await accept_alert(
-        services,
-        background,
-        response,
-        payload,
-        duplicate_guard=lambda holder: registry.owns(sid, holder),
-    )
+    limit = registry.max_live_incidents
+
+    async def admit() -> None:
+        live = await services.incidents.list_by_states(_LIVE_STATES, limit=limit)
+        if len(live) >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail=f"demo is busy: {limit} incidents are live right now. Try again in a minute.",
+                headers={"Retry-After": str(FULL_RETRY_AFTER_SECONDS)},
+            )
+
+    async with registry.admission:  # count and create as one step, so the cap holds under bursts
+        result = await accept_alert(
+            services, background, response, payload, scope=session_scope(sid), admit=admit
+        )
     if isinstance(result, AlertAccepted):
         registry.claim(sid, result.incident_id)
     return result

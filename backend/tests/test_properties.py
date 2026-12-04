@@ -149,6 +149,41 @@ def test_property_2_fingerprint_separates_fields(a: tuple[str, str], b: tuple[st
     assert (compute_fingerprint(*a) == compute_fingerprint(*b)) == (a == b)
 
 
+@settings(max_examples=200, deadline=None)
+@given(
+    alert=st.tuples(st.sampled_from(_SERVICES), st.sampled_from(_CODES)),
+    scopes=st.lists(st.text(min_size=1, max_size=8), min_size=1, max_size=6, unique=True),
+    ids=st.lists(st.uuids(), min_size=12, max_size=12, unique=True),
+)
+def test_property_2_dedup_is_independent_per_scope(
+    alert: tuple[str, str], scopes: list[str], ids: list[UUID]
+) -> None:
+    """**Validates: Requirements 1.2** (DEMO_MODE: one fingerprint space per session).
+
+    The same alert is acquired once per scope and deduplicated within it, and releasing it in one
+    scope leaves the others locked. The unscoped fingerprint is unchanged by the scope feature.
+    """
+
+    async def run() -> None:
+        store = InMemoryDedupStore()
+        service, code = alert
+        owners = dict(zip(scopes, ids, strict=False))
+        for scope, incident_id in owners.items():
+            assert isinstance(await store.acquire(service, code, incident_id, scope), Acquired)
+        for scope, incident_id in owners.items():
+            repeat = await store.acquire(service, code, ids[-1], scope)
+            assert isinstance(repeat, Duplicate) and repeat.incident_id == incident_id
+        first = scopes[0]
+        assert await store.release(service, code, owners[first], first)
+        for scope in scopes[1:]:
+            assert isinstance(await store.acquire(service, code, ids[-1], scope), Duplicate)
+        assert isinstance(await store.acquire(service, code, ids[-1], first), Acquired)
+
+    asyncio.run(run())
+    assert compute_fingerprint(*alert) == compute_fingerprint(*alert, "")
+    assert all(compute_fingerprint(*alert, s) != compute_fingerprint(*alert) for s in scopes)
+
+
 # ---------------------------------------------------------------------------
 # Property 3: SMS reply parsing (Req 4.4, 4.5)
 # ---------------------------------------------------------------------------

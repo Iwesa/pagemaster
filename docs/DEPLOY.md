@@ -112,7 +112,7 @@ curl -s https://demo.example.com/api/demo/incidents             # no cookie: an 
 curl -s -b jar -X POST https://demo.example.com/api/demo/reset  # {"status":"reset","cleared":1,"ended":1}
 ```
 
-If a second visitor starts the same alert while yours is active, they get `409` ("alert is busy in another demo session") instead of seeing your incident. That is the cost of a single global dedup lock per alert; use the **Reset demo** button to free it.
+Deduplication is per session: two visitors can run the same alert (for example AUTH-DB) at the same time, each with their own incident and page, while a visitor who presses the same button twice is deduplicated. The session id, hashed, is part of the Redis lock key and of the unique index on active incidents (`incidents.demo_scope`).
 
 `scripts/smoke_compose.sh` expects the unscoped demo routes, so it works with `DEMO_MODE=false` only.
 
@@ -120,7 +120,9 @@ If a second visitor starts the same alert while yours is active, they get `409` 
 
 - A session starts when a browser fires its first alert (`POST /api/demo/alert` sets the `pm_demo` cookie). Reads without a cookie return empty results and create nothing, so probing cannot fill the registry.
 - Sessions live in the app's memory and expire after 30 minutes idle (`DEMO_SESSION_TTL_SECONDS`). A sweep runs every 60 seconds (`DEMO_SWEEP_INTERVAL_SECONDS`), forgets the session, and fails any of its incidents that are still active, which frees their alert for the next visitor. **Reset demo** does the same on demand for one visitor.
-- Limits: 500 sessions and 20 incidents per session. Past that the API answers `503` or `429`.
+- Limits: 500 sessions, 20 incidents per session and 50 live (active) incidents across all sessions. Past that the API answers `503` or `429`; the pager shows "DEMO BUSY, TRY AGAIN" or "SEND FAILED" on its display for 4 seconds. A repeat of an alert that is already running is still deduplicated at the cap.
+- A page nobody answers (`AWAITING_APPROVAL`) expires after 5 minutes in demo mode (sooner if `APPROVAL_TTL_SECONDS` is shorter), checked by the same sweep, so a visitor who walks away does not hold a slot under the cap.
+- After pulling this change, recreate the database volume (`docker compose down -v`) or re-run `scripts/apply_schema.sh`: `database/10_schema.sql` adds the `demo_scope` column and replaces the active-fingerprint index.
 - A restart forgets every session.
 - The audit trail is append-only by design (a database trigger refuses updates and deletes), so incident and audit rows stay in Postgres after a reset. To wipe them, recreate the volume. This deletes all data:
 

@@ -47,8 +47,12 @@ CREATE TABLE IF NOT EXISTS incidents (
 -- Terminal states (RESOLVED, BLOCKED_BY_TRIPWIRE, FAILED, EXPIRED, NO_ACTION) are excluded so they free the fingerprint (Req 5.6).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_incidents_active_token
     ON incidents (token) WHERE state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING');
-CREATE UNIQUE INDEX IF NOT EXISTS uq_incidents_active_fingerprint
-    ON incidents (fingerprint) WHERE state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING');
+-- DEMO_MODE gives every browser session its own fingerprint space: demo_scope is a hash of the session
+-- id ('' everywhere else), so two sessions can each run the same alert while one session cannot twice.
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS demo_scope TEXT NOT NULL DEFAULT '';
+DROP INDEX IF EXISTS uq_incidents_active_fingerprint;  -- unscoped predecessor of the index below
+CREATE UNIQUE INDEX IF NOT EXISTS uq_incidents_active_fingerprint_scope
+    ON incidents (fingerprint, demo_scope) WHERE state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING');
 CREATE INDEX IF NOT EXISTS ix_incidents_token ON incidents (token);
 CREATE INDEX IF NOT EXISTS ix_incidents_terminal_at ON incidents (terminal_at) WHERE terminal_at IS NOT NULL;
 

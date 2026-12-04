@@ -92,7 +92,12 @@ async def _apply_result(services: AppServices, incident: IncidentRecord, result:
             logger.exception("could not audit NO_ACTION for %s", incident.incident_id)
     await services.incidents.record_resolution(incident.incident_id, new_status, gates, option_count)
     await release_on_terminal(
-        services.dedup, new_status, incident.service_name, incident.error_code, incident.incident_id
+        services.dedup,
+        new_status,
+        incident.service_name,
+        incident.error_code,
+        incident.incident_id,
+        incident.demo_scope,
     )
 
 
@@ -144,7 +149,12 @@ async def fail_incident(
         logger.exception("could not mark %s FAILED", incident.incident_id)
     try:
         await release_on_terminal(
-            services.dedup, "FAILED", incident.service_name, incident.error_code, incident.incident_id
+            services.dedup,
+            "FAILED",
+            incident.service_name,
+            incident.error_code,
+            incident.incident_id,
+            incident.demo_scope,
         )
     except Exception:
         logger.exception("could not release lock for %s", incident.incident_id)

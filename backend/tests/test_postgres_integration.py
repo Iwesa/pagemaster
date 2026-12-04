@@ -146,6 +146,29 @@ async def test_failed_frees_the_fingerprint_and_token(pool: asyncpg.Pool) -> Non
     assert await audit.append_event(first, "INCIDENT_FAILED", {"reason": "test"}) is not None
 
 
+async def test_active_fingerprint_is_unique_per_demo_scope(pool: asyncpg.Pool) -> None:
+    repo = PostgresIncidentRepository(pool)
+
+    async def create(token: str, scope: str) -> UUID:
+        incident_id = uuid4()
+        await repo.create(
+            incident_id=incident_id, token=token, service_name="auth-db", error_code="SCOPED",
+            raw_alert={}, demo_scope=scope,
+        )
+        return incident_id
+
+    mine = await create("S1", "scope-a")
+    await create("S2", "scope-b")  # same alert, another demo session: allowed at once
+    await create("S4", "")  # and the global scope is a space of its own
+    row = await repo.get(mine)
+    assert row is not None and row.demo_scope == "scope-a"
+    with pytest.raises(ActiveFingerprintError) as raised:
+        await create("S3", "scope-a")  # one session cannot hold the same alert twice
+    assert raised.value.incident_id == mine
+    assert await repo.record_resolution(mine, "FAILED", ResolutionGates(tripwire_check_passed=True))
+    await create("S3", "scope-a")  # terminal states free the scoped fingerprint
+
+
 async def test_ensure_system_incident_satisfies_check_constraint(pool: asyncpg.Pool) -> None:
     select = (
         "SELECT state, tripwire_check_passed, simulated_step_executed, confirmation_sms_sent, "

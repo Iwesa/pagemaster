@@ -82,27 +82,46 @@ class Lifecycle:
         if not outcome.expired_now or outcome.incident_id is None:
             return False
         await self._apply_expiry(
-            outcome.incident_id, token, outcome.service_name or "", outcome.error_code or ""
+            outcome.incident_id,
+            token,
+            outcome.service_name or "",
+            outcome.error_code or "",
+            outcome.demo_scope,
+            self.approval_ttl_seconds,
         )
         return True
 
-    async def _apply_expiry(self, incident_id: UUID, token: str, service_name: str, error_code: str) -> None:
+    async def _apply_expiry(
+        self,
+        incident_id: UUID,
+        token: str,
+        service_name: str,
+        error_code: str,
+        scope: str,
+        ttl_seconds: float,
+    ) -> None:
         """Audit (no token in payload), release the fingerprint lock, send the informational SMS."""
         await self._finish(
             incident_id, service_name, error_code, "EXPIRED", EVENT_INCIDENT_EXPIRED,
-            {"ttl_seconds": self.approval_ttl_seconds},
+            {"ttl_seconds": ttl_seconds}, scope,
         )
         try:
             await self.sms.send(f"INC-{token} EXPIRED. No action taken.")
         except Exception:
             logger.exception("expiry sms failed for %s", incident_id)
 
-    async def reap_once(self) -> int:
-        """Expire every ``AWAITING_APPROVAL`` incident past the TTL (store clock). Returns the count."""
-        stale = await self.incidents.expire_stale_awaiting(self.approval_ttl_seconds)
+    async def reap_once(self, ttl_seconds: float | None = None) -> int:
+        """Expire every ``AWAITING_APPROVAL`` incident past the TTL (store clock). Returns the count.
+
+        ``ttl_seconds`` overrides the configured approval TTL for this pass (the demo sweep uses it).
+        """
+        ttl = self.approval_ttl_seconds if ttl_seconds is None else ttl_seconds
+        stale = await self.incidents.expire_stale_awaiting(ttl)
         for item in stale:
             try:
-                await self._apply_expiry(item.incident_id, item.token, item.service_name, item.error_code)
+                await self._apply_expiry(
+                    item.incident_id, item.token, item.service_name, item.error_code, item.demo_scope, ttl
+                )
             except Exception:
                 logger.exception("could not finish expiry of incident %s", item.incident_id)
         return len(stale)
@@ -149,7 +168,7 @@ class Lifecycle:
         """Audit (no token/phone in payload), release the lock, tell the on-call engineer."""
         await self._finish(
             item.incident_id, item.service_name, item.error_code, "FAILED", EVENT_INCIDENT_FAILED,
-            {"reason": reason},
+            {"reason": reason}, item.demo_scope,
         )
         try:
             await self.sms.send(f"INC-{item.token} FAILED. Re-send the alert.")
@@ -208,7 +227,9 @@ class Lifecycle:
             except Exception:
                 logger.exception("could not audit reconcile for %s", item.incident_id)
             try:
-                await release_on_terminal(self.dedup, "FAILED", item.service_name, item.error_code, item.incident_id)
+                await release_on_terminal(
+                    self.dedup, "FAILED", item.service_name, item.error_code, item.incident_id, item.demo_scope
+                )
             except Exception:
                 logger.exception("could not release lock for %s", item.incident_id)
             try:
@@ -236,7 +257,14 @@ class Lifecycle:
                 logger.exception("could not release reconcile lock")
 
     async def _finish(
-        self, incident_id: UUID, service_name: str, error_code: str, status: str, event: str, payload: dict[str, object]
+        self,
+        incident_id: UUID,
+        service_name: str,
+        error_code: str,
+        status: str,
+        event: str,
+        payload: dict[str, object],
+        scope: str = "",
     ) -> None:
         """Audit and free the fingerprint after the state change. Steps are isolated."""
         try:
@@ -245,7 +273,7 @@ class Lifecycle:
             logger.exception("could not audit %s for %s", event, incident_id)
         try:
             await release_on_terminal(
-                self.dedup, status, service_name, error_code, incident_id
+                self.dedup, status, service_name, error_code, incident_id, scope
             )
         except Exception:
             logger.exception("could not release lock for %s", incident_id)

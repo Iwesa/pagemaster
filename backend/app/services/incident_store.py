@@ -115,6 +115,8 @@ class IncidentRecord(BaseModel):
     terminal_at: datetime | None = None
     #: Alerts deduplicated onto this incident (Req 10.5); audit rows are sampled, this is exact.
     duplicate_count: int = Field(default=0, ge=0)
+    #: Fingerprint scope: ``""`` globally, a hashed demo session id under ``DEMO_MODE`` (never the cookie).
+    demo_scope: str = ""
 
 
 class ReclaimedIncident(BaseModel):
@@ -126,6 +128,8 @@ class ReclaimedIncident(BaseModel):
     token: str
     service_name: str
     error_code: str
+    #: Needed to release the scoped dedup lock (see ``IncidentRecord.demo_scope``).
+    demo_scope: str = ""
 
 
 class ExpiryOutcome(BaseModel):
@@ -147,6 +151,7 @@ class ExpiryOutcome(BaseModel):
     is_expired: bool = False
     service_name: str | None = None
     error_code: str | None = None
+    demo_scope: str = ""
 
 
 @runtime_checkable
@@ -161,10 +166,12 @@ class IncidentRepository(Protocol):
         service_name: str,
         error_code: str,
         raw_alert: Mapping[str, Any],
+        demo_scope: str = "",
     ) -> IncidentRecord:
         """Insert a ``TRIAGING`` incident.
 
-        Raises ``TokenCollisionError`` or ``ActiveFingerprintError`` on conflict.
+        One active incident per ``(service_name, error_code, demo_scope)``. Raises
+        ``TokenCollisionError`` or ``ActiveFingerprintError`` on conflict.
         """
         ...
 
@@ -331,19 +338,25 @@ class InMemoryIncidentRepository:
         service_name: str,
         error_code: str,
         raw_alert: Mapping[str, Any],
+        demo_scope: str = "",
     ) -> IncidentRecord:
         for row in self._rows.values():
             if row.state not in ACTIVE_STATUSES:
                 continue
             if row.token == token:
                 raise TokenCollisionError(token)
-            if row.service_name == service_name and row.error_code == error_code:
+            if (
+                row.service_name == service_name
+                and row.error_code == error_code
+                and row.demo_scope == demo_scope
+            ):
                 raise ActiveFingerprintError(row.incident_id)
         record = IncidentRecord(
             incident_id=incident_id,
             token=token,
             service_name=service_name,
             error_code=error_code,
+            demo_scope=demo_scope,
             raw_alert=dict(raw_alert),
             created_at=self._clock(),
             updated_at=self._clock(),
@@ -428,6 +441,7 @@ class InMemoryIncidentRepository:
                         token=row.token,
                         service_name=row.service_name,
                         error_code=row.error_code,
+                        demo_scope=row.demo_scope,
                     )
                 )
         return reclaimed
@@ -446,6 +460,7 @@ class InMemoryIncidentRepository:
                         token=row.token,
                         service_name=row.service_name,
                         error_code=row.error_code,
+                        demo_scope=row.demo_scope,
                     )
                 )
         return expired
@@ -457,6 +472,7 @@ class InMemoryIncidentRepository:
             token=row.token,
             service_name=row.service_name,
             error_code=row.error_code,
+            demo_scope=row.demo_scope,
         )
 
     async def fail_stale_state(
@@ -506,6 +522,7 @@ class InMemoryIncidentRepository:
             is_expired=is_expired,
             service_name=row.service_name,
             error_code=row.error_code,
+            demo_scope=row.demo_scope,
         )
 
     async def increment_duplicate_count(self, incident_id: UUID) -> int | None:

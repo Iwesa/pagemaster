@@ -9,6 +9,8 @@ Pure stdlib; the clock is injectable so tests need no sleeping.
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import secrets
 import time
 from collections.abc import Callable
@@ -18,16 +20,30 @@ from uuid import UUID
 
 __all__ = [
     "DEFAULT_MAX_INCIDENTS_PER_SESSION",
+    "DEFAULT_MAX_LIVE_INCIDENTS",
     "DEFAULT_MAX_SESSIONS",
     "DEFAULT_SESSION_TTL_SECONDS",
+    "DEMO_PAGE_RATE_PER_MINUTE",
     "DemoCapacityError",
     "DemoSession",
     "DemoSessions",
+    "session_scope",
 ]
 
 DEFAULT_SESSION_TTL_SECONDS: Final[float] = 30 * 60.0
 DEFAULT_MAX_SESSIONS: Final[int] = 500
 DEFAULT_MAX_INCIDENTS_PER_SESSION: Final[int] = 20
+#: Active (non-terminal) incidents across all sessions; the next alert gets 429 until some finish.
+DEFAULT_MAX_LIVE_INCIDENTS: Final[int] = 50
+#: Pager rate limit under DEMO_MODE (see ``container.page_rate_limit``). Demo pages only reach an
+#: in-memory outbox, and the live-incident cap bounds the load, so the 6 per minute storm limit would
+#: only coalesce visitors' pages into a summary they cannot act on.
+DEMO_PAGE_RATE_PER_MINUTE: Final[int] = 600
+
+
+def session_scope(sid: str) -> str:
+    """Dedup/DB fingerprint scope of a session: a one-way hash, so the cookie value is never stored."""
+    return hashlib.sha256(b"pagemaster-demo-scope\x00" + sid.encode("utf-8")).hexdigest()[:32]
 
 
 class DemoCapacityError(RuntimeError):
@@ -54,18 +70,26 @@ class DemoSessions:
         ttl_seconds: float = DEFAULT_SESSION_TTL_SECONDS,
         max_sessions: int = DEFAULT_MAX_SESSIONS,
         max_incidents: int = DEFAULT_MAX_INCIDENTS_PER_SESSION,
+        max_live_incidents: int = DEFAULT_MAX_LIVE_INCIDENTS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ttl = ttl_seconds
         self._max_sessions = max_sessions
         self._max_incidents = max_incidents
+        self._max_live = max_live_incidents
         self._clock = clock
         self._sessions: dict[str, DemoSession] = {}
         self._owners: dict[UUID, str] = {}
+        #: Serialises "count live incidents, then create one" so the cap holds within this process.
+        self.admission = asyncio.Lock()
 
     @property
     def ttl_seconds(self) -> float:
         return self._ttl
+
+    @property
+    def max_live_incidents(self) -> int:
+        return self._max_live
 
     def __len__(self) -> int:
         return len(self._sessions)

@@ -190,6 +190,7 @@
   "use strict";
   var POLL_MS = 2000;
   var HOLD_MS = 3000;       // how long a confirmation (INC-XX RESOLVED) stays on the LCD
+  var NOTICE_MS = 4000;     // how long a refused alert (DEMO BUSY, SEND FAILED) stays on the LCD
   var ALERTS = [
     { label: "AUTH-DB", service_name: "auth-db", error_code: "DB_POOL_EXHAUSTED" },
     { label: "PAY-GW", service_name: "payment-gateway", error_code: "UPSTREAM_TIMEOUT" },
@@ -218,6 +219,7 @@
   var demoEnabled = true;
   var seenConfirms = null;    // null until the first outbox is loaded (old confirmations never replay)
   var holdText = null, holdUntil = 0, holdTimer = null;
+  var noticeText = null, noticeUntil = 0, noticeTimer = null;
   var demoScoped = false;     // /readyz demo_mode: incidents and alerts use the per-session /api/demo routes
   var evidenceOpen = !(window.matchMedia && window.matchMedia("(max-width: 899px)").matches);
 
@@ -323,6 +325,11 @@
       r2.disabled = !canReply || pageText.indexOf(code + "-2") < 0;
     }
 
+    if (noticeText !== null && Date.now() < noticeUntil) {   // a refused alert stays for 4 s
+      setText(msg, noticeText);
+      setText(count, "");
+      return;
+    }
     if (!demoEnabled) {
       setText(msg, lastIncidents.length === 0 ? "NO MESSAGES" : "LIVE MODE: PAGES SENT BY SMS");
       setText(count, "");
@@ -525,14 +532,29 @@
   }
 
   var ALERT_ERRORS = { 401: "NEED SECRET", 409: "ALERT BUSY", 429: "RESET DEMO", 503: "DEMO FULL" };
+  // Any non-2xx answer from /api/demo/alert (or a network error) takes over the LCD for NOTICE_MS.
+  function alertNotice(status) {
+    return status === 409 || status === 429 ? "DEMO BUSY, TRY AGAIN" : "SEND FAILED";
+  }
+  function showNotice(text) {
+    noticeText = text;
+    noticeUntil = Date.now() + NOTICE_MS;
+    if (noticeTimer !== null) { clearTimeout(noticeTimer); }
+    noticeTimer = setTimeout(function () { noticeTimer = null; renderPager(); }, NOTICE_MS + 50);
+    renderPager();
+  }
   function trigger(alert) {
     var path = demoScoped ? "/api/demo/alert" : "/webhooks/alerts";
     api("POST", path, {
       service_name: alert.service_name,
       error_code: alert.error_code,
       summary: "Simulated alert from pager UI"
-    }, demoScoped ? {} : authHeaders()).then(poll).catch(function (e) {
-      setText(conn, ALERT_ERRORS[e.status] || "SEND FAIL");
+    }, demoScoped ? {} : authHeaders()).then(function () {
+      noticeText = null;   // the new page replaces an earlier refusal
+      poll();
+    }).catch(function (e) {
+      if (demoScoped) { showNotice(alertNotice(e && e.status)); return; }
+      setText(conn, ALERT_ERRORS[e && e.status] || "SEND FAIL");
     });
   }
 

@@ -21,7 +21,7 @@ from backend.app.api.app_services import AppServices
 from backend.app.config import Settings
 from backend.app.services.africastalking_client import AfricasTalkingSmsAdapter
 from backend.app.services.dedup import InMemoryDedupStore
-from backend.app.services.demo_sessions import DemoSessions
+from backend.app.services.demo_sessions import DEMO_PAGE_RATE_PER_MINUTE, DemoSessions
 from backend.app.services.incident_store import InMemoryAuditStore, InMemoryIncidentRepository
 from backend.app.services.llm_summarizer import DisabledSummarizer, LlmSummarizer
 from backend.app.services.mcp_client import McpSubprocessTelemetry
@@ -69,6 +69,13 @@ DEMO_RAW_LOGS: Final[Mapping[str, tuple[str, ...]]] = {
 ServiceContainer = AppServices
 
 
+def page_rate_limit(settings: Settings) -> int:
+    """Individual pages per minute. ``DEMO_MODE`` raises it so every visitor gets their own page."""
+    if settings.demo_mode:
+        return max(settings.page_rate_per_minute, DEMO_PAGE_RATE_PER_MINUTE)
+    return settings.page_rate_per_minute
+
+
 def build_in_memory_services(settings: Settings) -> ServiceContainer:
     """Adapters that need no external infrastructure (tests, dry-run demo)."""
     from langgraph.checkpoint.memory import MemorySaver
@@ -77,7 +84,7 @@ def build_in_memory_services(settings: Settings) -> ServiceContainer:
     audit = InMemoryAuditStore(incidents)
     sms = AfricasTalkingSmsAdapter(settings.africastalking.model_copy(update={"dry_run": True}))
     paging = RetryingSmsPort(sms, max_attempts=settings.page_max_attempts)
-    page_gate = CoalescingPageGate(paging, PageRateLimiter(settings.page_rate_per_minute))
+    page_gate = CoalescingPageGate(paging, PageRateLimiter(page_rate_limit(settings)))
     ports = Ports(
         telemetry=StaticTelemetry(),
         sms=paging,
@@ -221,7 +228,7 @@ async def build_real_services(settings: Settings, stack: AsyncExitStack) -> Serv
     incidents = PostgresIncidentRepository(pool)
     audit = PostgresAuditStore(pool)
     paging = RetryingSmsPort(sms, max_attempts=settings.page_max_attempts)
-    page_gate = CoalescingPageGate(paging, PageRateLimiter(settings.page_rate_per_minute))
+    page_gate = CoalescingPageGate(paging, PageRateLimiter(page_rate_limit(settings)))
     ports = Ports(
         telemetry=telemetry,
         sms=paging,

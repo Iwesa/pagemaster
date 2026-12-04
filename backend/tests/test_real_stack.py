@@ -91,14 +91,43 @@ class SwitchableDedup:
     def _active(self) -> RedisDedupStore:
         return self.dead if self.down else self.real
 
-    async def acquire(self, service_name: str, error_code: str, incident_id: UUID) -> DedupResult:
-        return await self._active.acquire(service_name, error_code, incident_id)
+    async def acquire(
+        self, service_name: str, error_code: str, incident_id: UUID, scope: str = ""
+    ) -> DedupResult:
+        return await self._active.acquire(service_name, error_code, incident_id, scope)
 
-    async def release(self, service_name: str, error_code: str, incident_id: UUID) -> Any:
-        return await self._active.release(service_name, error_code, incident_id)
+    async def release(self, service_name: str, error_code: str, incident_id: UUID, scope: str = "") -> Any:
+        return await self._active.release(service_name, error_code, incident_id, scope)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._active, name)
+
+
+@requires_redis
+def test_redis_dedup_lock_is_scoped_per_demo_session() -> None:
+    assert TEST_REDIS_URL is not None
+    from backend.app.services.dedup import Acquired, Duplicate
+
+    async def scenario() -> None:
+        client = Redis.from_url(TEST_REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
+        store = RedisDedupStore(client)
+        service, code = "auth-db", f"SCOPED_{uuid4().hex[:8]}"
+        mine, theirs, other = uuid4(), uuid4(), uuid4()
+        try:
+            assert isinstance(await store.acquire(service, code, mine, "scope-a"), Acquired)
+            assert isinstance(await store.acquire(service, code, theirs, "scope-b"), Acquired)  # same alert, new session
+            repeat = await store.acquire(service, code, other, "scope-a")
+            assert isinstance(repeat, Duplicate) and repeat.incident_id == mine
+            assert isinstance(await store.acquire(service, code, other), Acquired)  # the global scope is separate
+            assert not await store.release(service, code, mine)  # wrong scope: nothing to free
+            assert await store.release(service, code, mine, "scope-a")
+            assert isinstance(await store.acquire(service, code, other, "scope-a"), Acquired)
+            for scope, holder in (("scope-a", other), ("scope-b", theirs), ("", other)):
+                await store.release(service, code, holder, scope)
+        finally:
+            await client.aclose()
+
+    asyncio.run(scenario())
 
 
 @requires_redis
@@ -559,3 +588,48 @@ async def test_outage_returns_503_with_retry_after_then_recovers_without_restart
     finally:
         app.stop()
         await proxy.stop()
+
+
+@requires_stack
+async def test_demo_mode_forty_sessions_each_get_their_own_auth_db_page(scratch_dsn: str) -> None:
+    """DEMO_MODE on real Postgres and Redis: the same alert runs in 40 sessions at once, once per session."""
+    assert TEST_REDIS_URL is not None
+    app = AppProcess(_app_env(scratch_dsn, TEST_REDIS_URL, DEMO_MODE="true", PAGE_RATE_PER_MINUTE="6"))
+    alert = {"service_name": "auth-db", "error_code": "DB_POOL_EXHAUSTED", "summary": "pool"}
+    try:
+        app.start()
+        await app.wait_ready()
+        clients = [httpx.AsyncClient(base_url=app.url, timeout=20.0) for _ in range(40)]  # 40 cookie jars
+        try:
+            answers = [await c.post("/api/demo/alert", json=alert) for c in clients]
+            assert [r.status_code for r in answers] == [202] * 40, [r.text for r in answers if r.status_code != 202]
+            ids = [str(r.json()["incident_id"]) for r in answers]
+            assert len(set(ids)) == 40
+
+            repeat = await clients[0].post("/api/demo/alert", json=alert)  # the first session presses it again
+            assert repeat.status_code == 200 and str(repeat.json()["incident_id"]) == ids[0]
+
+            async def everyone_has_a_page() -> bool:
+                for client, own in zip(clients, ids, strict=True):
+                    pages = (await client.get("/api/demo/outbox")).json()
+                    if [p["incident_id"] for p in pages] != [own]:
+                        return False
+                return True
+
+            await _eventually(everyone_has_a_page, 90, "a page in every session's outbox")
+            first = (await clients[0].get("/api/demo/incidents")).json()
+            assert [r["incident_id"] for r in first] == [ids[0]]  # sessions do not see each other
+        finally:
+            for c in clients:
+                await c.aclose()
+        db = await asyncpg.connect(scratch_dsn)
+        try:
+            scopes = await db.fetch(
+                "SELECT demo_scope FROM incidents WHERE service_name = 'auth-db' AND error_code = 'DB_POOL_EXHAUSTED' "
+                "AND state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING')"
+            )
+            assert len({r["demo_scope"] for r in scopes}) == 40 and all(len(r["demo_scope"]) == 32 for r in scopes)
+        finally:
+            await db.close()
+    finally:
+        app.stop()

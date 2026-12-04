@@ -11,7 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Final, Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
@@ -181,25 +181,24 @@ async def receive_alert(
     return await accept_alert(services, background, response, payload)
 
 
-def _check_duplicate_allowed(guard: Callable[[UUID], bool] | None, holder: UUID) -> None:
-    """Demo isolation: a duplicate may only fold into an incident the caller is allowed to see."""
-    if guard is not None and not guard(holder):
-        raise HTTPException(status_code=409, detail="alert is busy in another demo session")
-
-
 async def accept_alert(
     services: AppServices,
     background: BackgroundTasks,
     response: Response,
     payload: AlertPayload,
     *,
-    duplicate_guard: Callable[[UUID], bool] | None = None,
+    scope: str = "",
+    admit: Callable[[], Awaitable[None]] | None = None,
 ) -> AlertAccepted | AlertDeduplicated:
-    """Deduplicate, create the incident, audit it and start the workflow (shared with the demo route)."""
+    """Deduplicate, create the incident, audit it and start the workflow (shared with the demo route).
+
+    ``scope`` partitions deduplication (one demo session each; ``""`` is the global scope). ``admit``
+    runs only for a genuinely new incident, after the lock is taken and before the row is created;
+    it may raise ``HTTPException`` to refuse it (the demo cap), and the lock is released again.
+    """
     incident_id = uuid4()
-    acquired = await services.dedup.acquire(payload.service_name, payload.error_code, incident_id)
+    acquired = await services.dedup.acquire(payload.service_name, payload.error_code, incident_id, scope)
     if isinstance(acquired, Duplicate):
-        _check_duplicate_allowed(duplicate_guard, acquired.incident_id)
         await _record_duplicate(services, acquired.incident_id, payload)
         response.status_code = 200
         return AlertDeduplicated(incident_id=acquired.incident_id)
@@ -207,9 +206,16 @@ async def accept_alert(
     async def release() -> None:
         """Best effort: a failing release (outage) must not mask the original error; the TTL frees it."""
         try:
-            await services.dedup.release(payload.service_name, payload.error_code, incident_id)
+            await services.dedup.release(payload.service_name, payload.error_code, incident_id, scope)
         except Exception:
             logger.warning("could not release dedup lock for %s", incident_id)
+
+    if admit is not None:
+        try:
+            await admit()
+        except BaseException:
+            await release()
+            raise
 
     incident: IncidentRecord | None = None
     try:
@@ -226,6 +232,7 @@ async def accept_alert(
                     service_name=payload.service_name,
                     error_code=payload.error_code,
                     raw_alert=payload.model_dump(mode="json", exclude_none=True),
+                    demo_scope=scope,
                 )
                 break
             except TokenCollisionError:
@@ -233,7 +240,6 @@ async def accept_alert(
             except ActiveFingerprintError as exc:
                 # Lock had expired but the incident is still active: treat as duplicate.
                 await release()
-                _check_duplicate_allowed(duplicate_guard, exc.incident_id)
                 await _record_duplicate(services, exc.incident_id, payload)
                 response.status_code = 200
                 return AlertDeduplicated(incident_id=exc.incident_id)

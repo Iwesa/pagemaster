@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -13,7 +14,12 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from backend.app.api.app_services import AppServices
-from backend.app.api.demo import SESSION_COOKIE, run_demo_sweep, sweep_demo_sessions
+from backend.app.api.demo import (
+    SESSION_COOKIE,
+    expire_stale_demo_awaiting,
+    run_demo_sweep,
+    sweep_demo_sessions,
+)
 from backend.app.config import ConfigError
 from backend.app.main import Settings, build_in_memory_services, create_app
 from backend.app.services.africastalking_client import AfricasTalkingSettings
@@ -138,16 +144,72 @@ def test_visitors_only_see_their_own_incidents(a: TestClient, b: TestClient) -> 
     assert a.get("/api/demo/incidents").json()[0]["state"] == "AWAITING_APPROVAL"
 
 
-def test_same_alert_in_two_sessions_is_busy_not_leaked(a: TestClient, b: TestClient) -> None:
+def test_same_alert_in_two_sessions_each_gets_its_own_page(a: TestClient, b: TestClient) -> None:
+    first, second = _alert(a), _alert(b)
+    assert first.status_code == 202 and second.status_code == 202
+    mine, theirs = str(first.json()["incident_id"]), str(second.json()["incident_id"])
+    assert mine != theirs
+    for client, own, other in ((a, mine, theirs), (b, theirs, mine)):
+        pages = client.get("/api/demo/outbox").json()
+        assert len(pages) == 1 and pages[0]["incident_id"] == own and pages[0]["text"].startswith("INC-")
+        incidents = client.get("/api/demo/incidents").json()
+        assert [(r["incident_id"], r["state"]) for r in incidents] == [(own, "AWAITING_APPROVAL")]
+        assert other not in client.get("/api/demo/incidents").text
+        assert client.get(f"/api/demo/incidents/{other}/evidence").status_code == 404
+
+
+def test_a_repeat_from_the_first_session_is_deduplicated(a: TestClient, b: TestClient) -> None:
     mine = str(_alert(a).json()["incident_id"])
-    busy = _alert(b)
-    assert busy.status_code == 409 and mine not in busy.text
-    again = _alert(a)  # the owner's repeat is a normal dedup
-    assert again.status_code == 200 and again.json()["incident_id"] == mine
-    other = _alert(b, PAY)
-    assert other.status_code == 202
-    assert [r["service_name"] for r in b.get("/api/demo/incidents").json()] == ["payment-gateway"]
-    assert [r["service_name"] for r in a.get("/api/demo/incidents").json()] == ["auth-db"]
+    theirs = str(_alert(b).json()["incident_id"])
+    third = _alert(a)  # a third request: the first session's second press of the same button
+    assert third.status_code == 200 and third.json()["incident_id"] == mine
+    assert len(a.get("/api/demo/incidents").json()) == 1
+    assert len(a.get("/api/demo/outbox").json()) == 1  # no second page
+    assert [r["incident_id"] for r in b.get("/api/demo/incidents").json()] == [theirs]  # b is untouched
+    assert _alert(b).json()["incident_id"] == theirs
+    other = _alert(b, PAY)  # a different alert is still a new incident
+    assert other.status_code == 202 and other.json()["incident_id"] not in (mine, theirs)
+
+
+def test_forty_fresh_sessions_each_receive_their_own_page_for_auth_db(a: TestClient) -> None:
+    seen: set[str] = set()
+    tokens: set[str] = set()
+    for _ in range(40):
+        visitor = TestClient(a.app)  # a fresh cookie jar every time
+        response = _alert(visitor)
+        assert response.status_code == 202, response.text
+        incident_id = str(response.json()["incident_id"])
+        pages = visitor.get("/api/demo/outbox").json()
+        assert [p["incident_id"] for p in pages] == [incident_id]
+        assert pages[0]["text"].startswith("INC-")
+        tokens.add(pages[0]["text"][4:6])
+        seen.add(incident_id)
+    assert len(seen) == 40 and len(tokens) == 40  # 40 incidents, 40 distinct reply tokens
+
+
+def test_live_incident_cap_answers_429_on_the_51st(a: TestClient) -> None:
+    visitors = [TestClient(a.app) for _ in range(51)]
+    for visitor in visitors[:50]:
+        assert _alert(visitor).status_code == 202
+    refused = _alert(visitors[50])
+    assert refused.status_code == 429
+    assert "50 incidents are live" in refused.json()["detail"] and refused.headers["retry-after"] == "60"
+    assert visitors[50].get("/api/demo/incidents").json() == []  # nothing was created for it
+    assert _alert(visitors[0]).status_code == 200  # a repeat of a running alert is not a new incident
+    assert visitors[0].post("/api/demo/reset").json()["ended"] == 1  # ending one frees a slot
+    assert _alert(visitors[50]).status_code == 202
+    assert _alert(TestClient(a.app)).status_code == 429  # back at 50
+
+
+def test_a_refused_alert_leaves_no_lock_behind(app_services: AppServices) -> None:
+    services = dataclasses.replace(app_services, demo_sessions=DemoSessions(max_live_incidents=1))
+    settings = Settings(use_in_memory=True, africastalking=_at_settings(), demo_mode=True, frontend_dir=None)
+    with TestClient(create_app(services, settings)) as first:
+        assert _alert(first).status_code == 202
+        second = TestClient(first.app)
+        assert _alert(second, PAY).status_code == 429
+        assert first.post("/api/demo/reset").json()["ended"] == 1
+        assert _alert(second, PAY).status_code == 202  # PAY's lock was released when it was refused
 
 
 def test_global_listings_are_hidden_in_demo_mode(a: TestClient) -> None:
@@ -250,6 +312,55 @@ def test_sweep_loop_runs_and_survives_errors(app_services: AppServices, monkeypa
 
     asyncio.run(scenario())
     assert len(calls) >= 2
+
+
+def _age_incidents(services: AppServices, incident_id: UUID, seconds: float) -> None:
+    """Make the store clock read ``updated_at + seconds`` for ``incident_id`` (no sleeping)."""
+    repo = services.incidents
+    row = asyncio.run(repo.get(incident_id))
+    assert row is not None
+    repo._clock = lambda: row.updated_at + timedelta(seconds=seconds)  # type: ignore[attr-defined]
+
+
+def test_unanswered_pages_expire_after_five_minutes_in_demo_mode(a: TestClient, app_services: AppServices) -> None:
+    mine = UUID(str(_alert(a).json()["incident_id"]))
+    assert asyncio.run(app_services.lifecycle.reap_once()) == 0  # the approval TTL is 900 s
+    _age_incidents(app_services, mine, 299)
+    assert asyncio.run(expire_stale_demo_awaiting(app_services)) == 0
+    _age_incidents(app_services, mine, 301)
+    assert asyncio.run(app_services.lifecycle.reap_once()) == 0  # still inside the 15 minute approval TTL
+    assert asyncio.run(expire_stale_demo_awaiting(app_services)) == 1
+    row = asyncio.run(app_services.incidents.get(mine))
+    assert row is not None and row.state == "EXPIRED"
+    assert a.get("/api/demo/outbox").json()[0]["text"].endswith("EXPIRED. No action taken.")
+    assert asyncio.run(expire_stale_demo_awaiting(app_services)) == 0  # exactly once
+    again = _alert(a)  # the session's fingerprint is free again
+    assert again.status_code == 202 and again.json()["incident_id"] != str(mine)
+
+
+def test_the_five_minute_limit_never_exceeds_a_shorter_approval_ttl(app_services: AppServices) -> None:
+    short = dataclasses.replace(app_services, approval_ttl_seconds=60)
+    settings = Settings(use_in_memory=True, africastalking=_at_settings(), demo_mode=True, frontend_dir=None)
+    with TestClient(create_app(short, settings)) as client:
+        mine = UUID(str(_alert(client).json()["incident_id"]))
+        _age_incidents(short, mine, 61)
+        assert asyncio.run(expire_stale_demo_awaiting(short)) == 1
+
+
+def test_the_demo_sweep_loop_expires_unanswered_pages(a: TestClient, app_services: AppServices) -> None:
+    mine = UUID(str(_alert(a).json()["incident_id"]))
+    _age_incidents(app_services, mine, 301)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(run_demo_sweep(app_services, 0.01))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    row = asyncio.run(app_services.incidents.get(mine))
+    assert row is not None and row.state == "EXPIRED"
 
 
 def test_registry_basics() -> None:

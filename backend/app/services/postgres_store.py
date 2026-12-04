@@ -37,7 +37,7 @@ SYSTEM_SERVICE_NAME: Final[str] = "_system"
 
 _COLUMNS: Final[str] = (
     "incident_id, token, service_name, error_code, state, raw_alert, "
-    "option_count, created_at, updated_at, terminal_at, duplicate_count"
+    "option_count, created_at, updated_at, terminal_at, duplicate_count, demo_scope"
 )
 
 _TERMINAL_LIST: Final[str] = ", ".join(f"'{s}'" for s in sorted(TERMINAL_STATUSES))
@@ -49,8 +49,8 @@ def _terminal_at_for(state_param: str) -> str:
 
 
 _SQL_INSERT: Final[str] = (
-    "INSERT INTO incidents (incident_id, token, service_name, error_code, state, raw_alert) "
-    f"VALUES ($1, $2, $3, $4, 'TRIAGING', $5::jsonb) RETURNING {_COLUMNS}"
+    "INSERT INTO incidents (incident_id, token, service_name, error_code, state, raw_alert, demo_scope) "
+    f"VALUES ($1, $2, $3, $4, 'TRIAGING', $5::jsonb, $6) RETURNING {_COLUMNS}"
 )
 _SQL_GET: Final[str] = f"SELECT {_COLUMNS} FROM incidents WHERE incident_id = $1"
 _SQL_BY_TOKEN: Final[str] = (
@@ -58,7 +58,7 @@ _SQL_BY_TOKEN: Final[str] = (
     "AND state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING')"
 )
 _SQL_ACTIVE_BY_FINGERPRINT: Final[str] = (
-    "SELECT incident_id FROM incidents WHERE service_name = $1 AND error_code = $2 "
+    "SELECT incident_id FROM incidents WHERE service_name = $1 AND error_code = $2 AND demo_scope = $3 "
     "AND state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING')"
 )
 _SQL_LIST: Final[str] = (
@@ -88,25 +88,25 @@ _SQL_RECONCILE_STALE: Final[str] = (
     "UPDATE incidents SET state = 'FAILED', updated_at = now(), terminal_at = now() "
     "WHERE state IN ('TRIAGING', 'EXECUTING') "
     "AND updated_at <= now() - make_interval(secs => $1::double precision) "
-    "RETURNING incident_id, token, service_name, error_code"
+    "RETURNING incident_id, token, service_name, error_code, demo_scope"
 )
 _SQL_EXPIRE_STALE_AWAITING: Final[str] = (
     "UPDATE incidents SET state = 'EXPIRED', updated_at = now(), terminal_at = now() "
     "WHERE state = 'AWAITING_APPROVAL' "
     "AND updated_at <= now() - make_interval(secs => $1::double precision) "
-    "RETURNING incident_id, token, service_name, error_code"
+    "RETURNING incident_id, token, service_name, error_code, demo_scope"
 )
 _SQL_FAIL_STALE_STATE: Final[str] = (
     "UPDATE incidents SET state = 'FAILED', updated_at = now(), terminal_at = now() "
     "WHERE state = $1 AND incident_id <> $3 "
     "AND updated_at <= now() - make_interval(secs => $2::double precision) "
-    "RETURNING incident_id, token, service_name, error_code"
+    "RETURNING incident_id, token, service_name, error_code, demo_scope"
 )
 _SQL_RENEW_STALE_TRIAGING: Final[str] = (
     "UPDATE incidents SET updated_at = now() "
     "WHERE state = 'TRIAGING' AND incident_id <> $2 "
     "AND updated_at <= now() - make_interval(secs => $1::double precision) "
-    "RETURNING incident_id, token, service_name, error_code"
+    "RETURNING incident_id, token, service_name, error_code, demo_scope"
 )
 _SQL_LATEST_BY_TOKEN: Final[str] = (
     f"SELECT {_COLUMNS} FROM incidents WHERE token = $1 AND incident_id <> $2 "
@@ -114,7 +114,7 @@ _SQL_LATEST_BY_TOKEN: Final[str] = (
 )
 _SQL_EXPIRE_IF_STALE: Final[str] = (
     "WITH cur AS ("
-    "SELECT incident_id, state, service_name, error_code, "
+    "SELECT incident_id, state, service_name, error_code, demo_scope, "
     "(updated_at <= now() - make_interval(secs => $2::double precision)) AS is_expired "
     "FROM incidents WHERE token = $1 "
     "AND state IN ('TRIAGING', 'AWAITING_APPROVAL', 'EXECUTING') FOR UPDATE), "
@@ -122,7 +122,7 @@ _SQL_EXPIRE_IF_STALE: Final[str] = (
     "UPDATE incidents i SET state = 'EXPIRED', updated_at = now(), terminal_at = now() FROM cur "
     "WHERE i.incident_id = cur.incident_id AND cur.state = 'AWAITING_APPROVAL' AND cur.is_expired "
     "RETURNING i.incident_id) "
-    "SELECT cur.incident_id, cur.state, cur.service_name, cur.error_code, cur.is_expired, "
+    "SELECT cur.incident_id, cur.state, cur.service_name, cur.error_code, cur.demo_scope, cur.is_expired, "
     "(upd.incident_id IS NOT NULL) AS expired_now "
     "FROM cur LEFT JOIN upd ON upd.incident_id = cur.incident_id"
 )
@@ -178,6 +178,7 @@ def _to_incident(row: asyncpg.Record) -> IncidentRecord:
         updated_at=row["updated_at"],
         terminal_at=row["terminal_at"],
         duplicate_count=row["duplicate_count"] or 0,
+        demo_scope=row["demo_scope"] or "",
     )
 
 
@@ -229,16 +230,23 @@ class PostgresIncidentRepository:
         service_name: str,
         error_code: str,
         raw_alert: Mapping[str, Any],
+        demo_scope: str = "",
     ) -> IncidentRecord:
         async with self._pool.acquire() as conn:
             try:
                 row = await conn.fetchrow(
-                    _SQL_INSERT, incident_id, token, service_name, error_code, json.dumps(dict(raw_alert))
+                    _SQL_INSERT,
+                    incident_id,
+                    token,
+                    service_name,
+                    error_code,
+                    json.dumps(dict(raw_alert)),
+                    demo_scope,
                 )
             except asyncpg.UniqueViolationError as exc:
                 if exc.constraint_name == "uq_incidents_active_token":
                     raise TokenCollisionError(token) from exc
-                holder = await conn.fetchval(_SQL_ACTIVE_BY_FINGERPRINT, service_name, error_code)
+                holder = await conn.fetchval(_SQL_ACTIVE_BY_FINGERPRINT, service_name, error_code, demo_scope)
                 if holder is None:
                     raise  # primary-key or other conflict: surface it
                 raise ActiveFingerprintError(holder) from exc
@@ -286,6 +294,7 @@ class PostgresIncidentRepository:
                 token=str(r["token"]).strip(),
                 service_name=r["service_name"],
                 error_code=r["error_code"],
+                demo_scope=r["demo_scope"] or "",
             )
             for r in rows
         ]
@@ -299,6 +308,7 @@ class PostgresIncidentRepository:
                 token=str(r["token"]).strip(),
                 service_name=r["service_name"],
                 error_code=r["error_code"],
+                demo_scope=r["demo_scope"] or "",
             )
             for r in rows
         ]
@@ -311,6 +321,7 @@ class PostgresIncidentRepository:
                 token=str(r["token"]).strip(),
                 service_name=r["service_name"],
                 error_code=r["error_code"],
+                demo_scope=r["demo_scope"] or "",
             )
             for r in rows
         ]
@@ -355,6 +366,7 @@ class PostgresIncidentRepository:
             is_expired=bool(row["is_expired"]),
             service_name=row["service_name"],
             error_code=row["error_code"],
+            demo_scope=row["demo_scope"] or "",
         )
 
     async def record_resolution(
